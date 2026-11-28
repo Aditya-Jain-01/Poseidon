@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import settings
+from app.agents.definitions import definition_from_soul
 
 # These agents ship with the harness and cannot be deleted
 PREBUILT_IDS = {"poseidon", "nereus", "kraken"}
@@ -141,18 +142,26 @@ class SoulStore:
             try:
                 content = file_path.read_text(encoding="utf-8")
                 fm, body = _parse_frontmatter(content)
+                definition = definition_from_soul(agent_id, fm, body, content)
 
                 is_prebuilt = agent_id in PREBUILT_IDS or bool(fm.get("is_prebuilt", False))
+                from app.tools.registry import validate_tool_grants
+
+                validate_tool_grants(definition.tools, allow_wildcard=is_prebuilt)
                 discovered[agent_id] = {
                     "id": agent_id,
-                    "display_name": fm.get("display_name", agent_id.capitalize()),
+                    "display_name": definition.display_name,
                     "avatar": str(fm.get("avatar", agent_id[0].upper())),
                     "color": fm.get("color", "#39ff14" if agent_id == "poseidon" else ("#00bfff" if agent_id == "nereus" else "#ff4500")),
                     "role": fm.get("role", "Specialized Agent"),
-                    "description": fm.get("description", ""),
-                    "personality": body,
-                    "model_preset": fm.get("model_preset", "cloud_free"),
-                    "tools": list(fm.get("tools", [])),
+                    "description": definition.description,
+                    "personality": definition.instructions,
+                    "model_preset": definition.model_preset,
+                    "tools": list(definition.tools),
+                    "knowledge": definition.knowledge.model_dump(),
+                    "enabled": definition.enabled,
+                    "delegatable": definition.delegatable,
+                    "revision": definition.revision,
                     "routing_signals": list(fm.get("routing_signals", [])),
                     "is_prebuilt": is_prebuilt,
                     "file_path": str(file_path),
@@ -202,6 +211,9 @@ class SoulStore:
         if self.get_custom_count() >= MAX_CUSTOM_AGENTS:
             raise ValueError(f"Maximum limit of {MAX_CUSTOM_AGENTS} custom agents reached.")
 
+        from app.tools.registry import validate_tool_grants
+
+        validate_tool_grants(config.get("tools", []))
         metadata = {
             "display_name": config.get("display_name", agent_id.capitalize()),
             "avatar": config.get("avatar", agent_id[0].upper())[:1],
@@ -233,6 +245,10 @@ class SoulStore:
         if not existing:
             raise KeyError(f"Agent '{agent_id}' not found.")
 
+        from app.tools.registry import validate_tool_grants
+
+        validate_tool_grants(updates.get("tools", existing["tools"]), allow_wildcard=existing["is_prebuilt"])
+
         file_path = Path(existing["file_path"])
         metadata = {
             "display_name": updates.get("display_name", existing["display_name"]),
@@ -244,6 +260,9 @@ class SoulStore:
             "tools": list(updates.get("tools", existing["tools"])),
             "routing_signals": list(updates.get("routing_signals", existing["routing_signals"])),
             "is_prebuilt": existing["is_prebuilt"],
+            "knowledge": existing["knowledge"],
+            "enabled": existing["enabled"],
+            "delegatable": existing["delegatable"],
         }
 
         personality = updates.get("personality", existing["personality"]).strip()

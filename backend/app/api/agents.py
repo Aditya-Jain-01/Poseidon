@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 from app.agents.profiles import soul_store
 from app.agents.providers import llm_provider
+from app.tools.access import ToolAccess
 
 
 class CreateAgentRequest(BaseModel):
@@ -52,6 +53,12 @@ class UpdateLLMRequest(BaseModel):
 
 
 router = APIRouter(tags=["Agents & Settings"])
+
+
+@router.get("/agents/tools")
+async def list_agent_tools() -> list[dict[str, Any]]:
+    """Authenticated catalog for the Agent Builder's tool picker."""
+    return ToolAccess().catalog()
 
 @router.get("/agents")
 async def list_agents() -> list[dict[str, Any]]:
@@ -92,6 +99,8 @@ async def update_agent(agent_id: str, req: UpdateAgentRequest) -> dict[str, Any]
         return updated
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

@@ -7,7 +7,7 @@ from typing import Any
 from app.models import PolicyDecision, ToolCall, ToolExecutionContext
 from app.tools.execution import ToolExecutionService
 from app.tools.policy import ToolPolicyService
-from app.tools.registry import get_tool, get_tools_for_agent
+from app.tools.registry import get_tool, get_tools_for_agent, tool_catalog
 
 
 class ToolAccess:
@@ -21,6 +21,9 @@ class ToolAccess:
 
     def schemas_for_agent(self, agent_id: str) -> list[dict[str, Any]]:
         return get_tools_for_agent(agent_id)
+
+    def catalog(self) -> list[dict[str, Any]]:
+        return tool_catalog()
 
     def get(self, name: str) -> dict[str, Any] | None:
         return get_tool(name)

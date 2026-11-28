@@ -56,6 +56,25 @@ BASE_TOOL_REGISTRY: dict[str, dict[str, Any]] = {
 
 _REQUIRED_FIELDS = {"name", "description", "schema", "base_tier", "has_side_effects", "timeout_seconds", "trusted_provenance", "allowed_agents", "handler"}
 
+# Presentation metadata is kept separate from executable tool definitions.
+# These connector entries are informational only: no schema or handler exists.
+_TOOL_LABELS = {
+    "crm_read": "Search contacts",
+    "crm_write": "Manage contacts",
+    "notes_reminders_read": "Read notes and reminders",
+    "notes_reminders_create": "Create note or reminder",
+    "notes_reminders_delete": "Delete note or reminder",
+    "calendar_read": "Read local calendar",
+    "calendar_create": "Create local event",
+    "skill_manage_read": "List skills",
+    "skill_manage_write": "Create skill",
+}
+
+_UNAVAILABLE_CONNECTORS = (
+    {"id": "google_calendar_events", "label": "Google Calendar", "description": "Google Calendar connector is not installed.", "prerequisites": ["Implement and connect Google Calendar"]},
+    {"id": "slack_messages", "label": "Slack", "description": "Slack connector is not installed.", "prerequisites": ["Implement and connect Slack"]},
+)
+
 
 def validate_registry(registry: dict[str, dict[str, Any]] | None = None) -> None:
     """Fail closed when a registry entry could expose trusted inputs to models."""
@@ -65,6 +84,8 @@ def validate_registry(registry: dict[str, dict[str, Any]] | None = None) -> None
             raise ValueError(f"Invalid tool registry entry {key}: missing {sorted(missing)}")
         if tool["trusted_provenance"] not in {"built_in", "mcp", "external"}:
             raise ValueError(f"Invalid tool provenance for {key}")
+        if type(tool["has_side_effects"]) is not bool:
+            raise ValueError(f"Tool {key} must explicitly classify side effects")
         properties = tool["schema"]["function"]["parameters"].get("properties", {})
         forbidden = RESERVED_ARGUMENTS.intersection(properties)
         if forbidden:
@@ -76,6 +97,47 @@ def get_all_tools() -> dict[str, dict[str, Any]]:
     tools = dict(BASE_TOOL_REGISTRY)
     validate_registry(tools)
     return tools
+
+
+def tool_catalog() -> list[dict[str, Any]]:
+    """Describe real tools and known missing connectors without granting them.
+
+    A tool is marked read-only only when its reviewed metadata explicitly says
+    it has no side effects, is built in, and has the automatic base tier.
+    Everything else is conservatively classified as a write capability.
+    """
+    catalog = []
+    for name, tool in get_all_tools().items():
+        available = tool["trusted_provenance"] == "built_in" and callable(tool["handler"])
+        read_only = available and tool["has_side_effects"] is False and tool["base_tier"] == "auto"
+        catalog.append({
+            "id": name,
+            "label": _TOOL_LABELS.get(name, name.replace("_", " ").capitalize()),
+            "description": tool["description"],
+            "access": "read" if read_only else "write",
+            "available": available,
+            "prerequisites": [] if available else ["Install and review the connector handler"],
+            "approval_tier": tool["base_tier"],
+        })
+    for connector in _UNAVAILABLE_CONNECTORS:
+        catalog.append({
+            **connector,
+            "access": "write",  # Unknown external effects are never assumed safe.
+            "available": False,
+            "approval_tier": "approval_required",
+        })
+    return catalog
+
+
+def validate_tool_grants(tool_ids: list[str], *, allow_wildcard: bool = False) -> None:
+    """Reject unknown, unavailable, and wildcard grants for custom agents."""
+    catalog = {item["id"]: item for item in tool_catalog()}
+    for tool_id in tool_ids:
+        if tool_id == "*" and allow_wildcard:
+            continue
+        item = catalog.get(tool_id)
+        if item is None or not item["available"]:
+            raise ValueError(f"Tool '{tool_id}' is unknown or unavailable.")
 
 
 def get_tier(tool_name: str) -> str:
