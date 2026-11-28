@@ -7,6 +7,10 @@ export async function fetchAgents() {
   return api('/agents');
 }
 
+export async function fetchToolCatalog() {
+  return api('/agents/tools');
+}
+
 export async function fetchAgent(agentId) {
   return api(`/agents/${agentId}`);
 }
