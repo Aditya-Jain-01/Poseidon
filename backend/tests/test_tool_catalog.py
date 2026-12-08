@@ -51,7 +51,7 @@ def test_tool_catalog_endpoint_and_agent_write_validation(tmp_path, monkeypatch)
 
     created = client.post("/agents", json={"display_name": "Coach", "tools": ["calendar_read"]})
     assert created.status_code == 201
-    rejected_update = client.put("/agents/coach", json={"tools": ["slack_messages"]})
+    rejected_update = client.put("/agents/coach", json={"revision": created.json()["revision"], "tools": ["slack_messages"]})
     assert rejected_update.status_code == 400
     assert store.get_agent("coach")["tools"] == ["calendar_read"]
 

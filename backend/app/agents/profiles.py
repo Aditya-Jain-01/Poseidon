@@ -1,327 +1,252 @@
-"""Soul Store — Drop-in *.soul.md agent persona and configuration subsystem.
-
-- Scans `memory-store/agents/*.soul.md` for agent definitions.
-- Parses YAML frontmatter (tools, model presets, routing signals) and markdown personality.
-- Manages agent lifecycle: load, create, update, delete, system prompt generation.
-"""
+"""Store validated drop-in agent definitions in *.soul.md files."""
 
 from __future__ import annotations
 
+from copy import deepcopy
+from hashlib import sha256
+import logging
 import os
-import re
 from pathlib import Path
+import re
+from tempfile import NamedTemporaryFile
+from threading import RLock
 from typing import Any
+from uuid import uuid4
 
+import yaml
+from pydantic import TypeAdapter
+
+from app.agents.definitions import AgentDefinition, AgentId, DisplayName
 from app.config import settings
-from app.agents.definitions import definition_from_soul
+from app.agents.definitions import KnowledgeGrant
 
-# These agents ship with the harness and cannot be deleted
-PREBUILT_IDS = {"poseidon", "nereus", "kraken"}
-# Hard cap on user-defined agents to keep the routing table manageable
-MAX_CUSTOM_AGENTS = 2
+PREBUILT_IDS = ("poseidon", "nereus", "kraken")
+_SOUL_SUFFIX = ".soul.md"
+# Poseidon runs in one local process. Serialize mutations across store instances.
+_STORE_LOCK = RLock()
+_LOGGER = logging.getLogger(__name__)
+
+
+class AgentConflictError(ValueError):
+    """A duplicate ID or stale edit conflicts with the current store."""
 
 
 def _get_agents_dir() -> Path:
     """Resolve the directory containing *.soul.md files."""
-    if hasattr(settings, "agents_dir") and settings.agents_dir:
-        path = Path(settings.agents_dir)
-    else:
-        path = Path(settings.poseidon_db_path).parent / "agents"
-    return path
+    return Path(settings.agents_dir) if settings.agents_dir else Path(settings.poseidon_db_path).parent / "agents"
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
-    """Extract and parse YAML frontmatter and markdown body from soul file.
-
-    Format:
-    ---
-    display_name: Name
-    tools:
-      - tool1
-    ---
-    # Markdown Personality Body
-    """
-    match = re.match(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n(.*)$", text, re.DOTALL)
-    if not match:
+    """Read YAML metadata and the Markdown instructions."""
+    match = re.match(r"^---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|$)(.*)$", text, re.DOTALL | re.MULTILINE)
+    if match is None:
+        if re.match(r"^---[ \t]*(?:\r?\n|$)", text):
+            raise ValueError("Soul file frontmatter is missing its closing delimiter.")
         return {}, text.strip()
 
-    fm_raw = match.group(1)
-    body = match.group(2).strip()
-
-    try:
-        import yaml  # type: ignore
-
-        parsed = yaml.safe_load(fm_raw)
-        if isinstance(parsed, dict):
-            return parsed, body
-    except Exception:
-        pass
-
-    fm: dict[str, Any] = {}
-    current_list_key: str | None = None
-
-    for line in fm_raw.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-
-        if stripped.startswith("- "):
-            item_val = stripped[2:].strip().strip("\"'")
-            if current_list_key:
-                if not isinstance(fm.get(current_list_key), list):
-                    fm[current_list_key] = []
-                fm[current_list_key].append(item_val)
-            continue
-
-        current_list_key = None
-        if ":" in stripped:
-            key, val = stripped.split(":", 1)
-            key = key.strip()
-            val = val.strip()
-
-            if val.startswith("[") and val.endswith("]"):
-                items = [x.strip().strip("\"'") for x in val[1:-1].split(",") if x.strip()]
-                fm[key] = items
-            elif not val:
-                current_list_key = key
-                fm[key] = []
-            elif val.lower() == "true":
-                fm[key] = True
-            elif val.lower() == "false":
-                fm[key] = False
-            else:
-                fm[key] = val.strip("\"'")
-
-    return fm, body
+    metadata = yaml.safe_load(match.group(1))
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, dict):
+        raise ValueError("Soul file frontmatter must be a mapping.")
+    return metadata, match.group(2).strip()
 
 
 def _dump_frontmatter(metadata: dict[str, Any], body: str) -> str:
-    """Serialize metadata and body into a formatted .soul.md string."""
-    try:
-        import yaml  # type: ignore
+    fm_yaml = yaml.safe_dump(metadata, sort_keys=False, allow_unicode=True).strip()
+    return f"---\n{fm_yaml}\n---\n\n{body}\n"
 
-        fm_yaml = yaml.dump(metadata, sort_keys=False, default_flow_style=False).strip()
-        return f"---\n{fm_yaml}\n---\n\n{body}\n"
-    except Exception:
-        pass
 
-    lines = ["---"]
-    for k, v in metadata.items():
-        if isinstance(v, list):
-            lines.append(f"{k}:")
-            for item in v:
-                lines.append(f"  - {item}")
-        elif isinstance(v, bool):
-            lines.append(f"{k}: {'true' if v else 'false'}")
-        else:
-            lines.append(f"{k}: {v}")
-    lines.append("---")
-    lines.append("")
-    lines.append(body.strip())
-    lines.append("")
-    return "\n".join(lines)
+def _validate_definition(agent_id: str, metadata: dict[str, Any], personality: str) -> AgentDefinition:
+    from app.agents.providers import llm_provider
+    from app.tools.registry import validate_tool_grants
+
+    if "knowledge" in metadata and "knowledge_grants" not in metadata:
+        old = KnowledgeGrant.model_validate(metadata["knowledge"])
+        metadata = {**metadata, "knowledge_grants": {
+            "brain": {"mode": "all_owned" if old.brain == "all" else old.brain, "source_ids": old.brain_source_ids},
+            "facts": old.facts, "episodes": old.episodes,
+        }}
+    definition = AgentDefinition.model_validate({
+        "display_name": agent_id.capitalize(),
+        "avatar": agent_id[:1].upper(),
+        "color": {"poseidon": "#39ff14", "nereus": "#00bfff"}.get(agent_id, "#ff4500"),
+        "role": "Specialized Agent",
+        "description": "",
+        "model_preset": "cloud_free",
+        "tools": [],
+        "routing_signals": [],
+        **metadata,
+        "id": agent_id,
+        "personality": personality,
+        "is_prebuilt": True if agent_id in PREBUILT_IDS else metadata.get("is_prebuilt", False),
+    })
+    llm_provider.validate_definition_model(agent_id, definition.model_preset)
+
+    validate_tool_grants(definition.tools, allow_wildcard=definition.is_prebuilt)
+    return definition
 
 
 class SoulStore:
-    """Manages drop-in agent souls (*.soul.md)."""
+    """Manage the current agent definitions, with explicit reloads for disk edits."""
 
     def __init__(self) -> None:
         self._cache: dict[str, dict[str, Any]] = {}
         self._loaded = False
 
     def load_all_agents(self, force_reload: bool = False) -> list[dict[str, Any]]:
-        """Load and cache all agents from the memory-store/agents directory."""
-        if self._loaded and not force_reload:
-            return list(self._cache.values())
+        with _STORE_LOCK:
+            if self._loaded and not force_reload:
+                return deepcopy(list(self._cache.values()))
 
-        agents_dir = _get_agents_dir()
-        discovered: dict[str, dict[str, Any]] = {}
+            discovered: dict[str, dict[str, Any]] = {}
+            for path in sorted(_get_agents_dir().glob(f"*{_SOUL_SUFFIX}")):
+                agent_id = path.name.removesuffix(_SOUL_SUFFIX).lower()
+                try:
+                    if agent_id in discovered:
+                        raise ValueError(f"Duplicate agent ID '{agent_id}'.")
+                    raw = path.read_bytes()
+                    metadata, body = _parse_frontmatter(raw.decode("utf-8"))
+                    definition = _validate_definition(agent_id, metadata, body)
+                    discovered[agent_id] = {
+                        **definition.model_dump(),
+                        "revision": sha256(raw).hexdigest(),
+                        "file_path": str(path),
+                    }
+                except (OSError, ValueError, yaml.YAMLError) as exc:
+                    _LOGGER.warning("Unable to load soul file %s: %s", path.name, exc)
 
-        for file_path in sorted(agents_dir.glob("*.soul.md")):
-            agent_id = file_path.name.replace(".soul.md", "").lower()
-            try:
-                content = file_path.read_text(encoding="utf-8")
-                fm, body = _parse_frontmatter(content)
-                definition = definition_from_soul(agent_id, fm, body, content)
-
-                is_prebuilt = agent_id in PREBUILT_IDS or bool(fm.get("is_prebuilt", False))
-                from app.tools.registry import validate_tool_grants
-
-                validate_tool_grants(definition.tools, allow_wildcard=is_prebuilt)
-                discovered[agent_id] = {
-                    "id": agent_id,
-                    "display_name": definition.display_name,
-                    "avatar": str(fm.get("avatar", agent_id[0].upper())),
-                    "color": fm.get("color", "#39ff14" if agent_id == "poseidon" else ("#00bfff" if agent_id == "nereus" else "#ff4500")),
-                    "role": fm.get("role", "Specialized Agent"),
-                    "description": definition.description,
-                    "personality": definition.instructions,
-                    "model_preset": definition.model_preset,
-                    "tools": list(definition.tools),
-                    "knowledge": definition.knowledge.model_dump(),
-                    "enabled": definition.enabled,
-                    "delegatable": definition.delegatable,
-                    "revision": definition.revision,
-                    "routing_signals": list(fm.get("routing_signals", [])),
-                    "is_prebuilt": is_prebuilt,
-                    "file_path": str(file_path),
-                }
-            except Exception as e:
-                print(f"[SoulStore] Error loading {file_path.name}: {e}")
-
-        ordered: dict[str, dict[str, Any]] = {}
-        for pid in ["poseidon", "nereus", "kraken"]:
-            if pid in discovered:
-                ordered[pid] = discovered.pop(pid)
-        for cid, data in sorted(discovered.items()):
-            ordered[cid] = data
-
-        self._cache = ordered
-        self._loaded = True
-        return list(self._cache.values())
+            ordered = {agent_id: discovered.pop(agent_id) for agent_id in PREBUILT_IDS if agent_id in discovered}
+            ordered.update(sorted(discovered.items()))
+            self._cache = ordered
+            self._loaded = True
+            return deepcopy(list(ordered.values()))
 
     def get_agent(self, agent_id: str) -> dict[str, Any] | None:
-        """Lookup an agent by ID."""
-        if not self._loaded:
-            self.load_all_agents()
-        return self._cache.get(agent_id.lower())
+        with _STORE_LOCK:
+            if not self._loaded:
+                self.load_all_agents()
+            return deepcopy(self._cache.get(agent_id.lower()))
 
     def get_custom_count(self) -> int:
-        """Return the number of user-created custom agents."""
-        agents = self.load_all_agents()
-        return sum(1 for a in agents if not a.get("is_prebuilt"))
+        return sum(not agent["is_prebuilt"] for agent in self.load_all_agents())
 
     def create_agent(self, config: dict[str, Any]) -> dict[str, Any]:
-        """Create a new custom agent by generating a *.soul.md file.
+        """Validate and atomically save a new custom agent."""
+        raw_id = config.get("id")
+        name = TypeAdapter(DisplayName).validate_python(config.get("display_name", raw_id))
+        agent_id = (
+            TypeAdapter(AgentId).validate_python(raw_id)
+            if raw_id is not None
+            else re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_")[:64] or "agent_custom"
+        )
+        if agent_id in PREBUILT_IDS or Path(agent_id).is_reserved():
+            raise ValueError(f"Agent ID '{agent_id}' is reserved.")
 
-        Enforces a hard maximum of 2 custom agents.
-        """
-        raw_id = config.get("id") or config.get("display_name", "custom_agent")
-        agent_id = re.sub(r"[^a-z0-9_]+", "_", raw_id.lower()).strip("_")
+        with _STORE_LOCK:
+            agents_dir = _get_agents_dir()
+            saved_paths = list(agents_dir.glob(f"*{_SOUL_SUFFIX}"))
+            if any(path.name.lower() == f"{agent_id}{_SOUL_SUFFIX}" for path in saved_paths):
+                raise AgentConflictError(f"Agent with ID '{agent_id}' already exists.")
+            self.load_all_agents(force_reload=True)
+            prebuilt_paths = {Path(agent["file_path"]) for agent in self._cache.values() if agent["is_prebuilt"]}
+            custom_count = sum(path not in prebuilt_paths for path in saved_paths)
+            limit = settings.poseidon_max_custom_agents
+            if custom_count >= limit:
+                raise ValueError(f"Maximum limit of {limit} custom agents reached.")
 
-        if not agent_id:
-            agent_id = "agent_custom"
+            definition = _validate_definition(
+                agent_id,
+                {
+                    "avatar": agent_id[0].upper(),
+                    "color": "#a855f7",
+                    "model_preset": "local",
+                    "routing_signals": [agent_id],
+                    **config,
+                    "display_name": name,
+                    "is_prebuilt": False,
+                },
+                config.get("personality", f"# {name}\n\nYou are a specialized agent."),
+            )
+            return self._save(agents_dir / f"{agent_id}{_SOUL_SUFFIX}", definition)
 
-        if agent_id in PREBUILT_IDS:
-            raise ValueError(f"Agent ID '{agent_id}' is reserved for prebuilt agents.")
+    def update_agent(self, agent_id: str, updates: dict[str, Any], *, revision: str) -> dict[str, Any]:
+        """Apply a partial update only to the revision the caller read."""
+        with _STORE_LOCK:
+            self.load_all_agents(force_reload=True)
+            existing = self.get_agent(agent_id)
+            if not existing:
+                raise KeyError(f"Agent '{agent_id}' not found.")
+            if revision != existing["revision"]:
+                raise AgentConflictError(f"Agent '{agent_id}' has changed. Reload and retry the edit.")
 
-        if self.get_agent(agent_id):
-            raise ValueError(f"Agent with ID '{agent_id}' already exists.")
+            changes = {field: value for field, value in updates.items()
+                       if field in AgentDefinition.model_fields and field not in {"id", "is_prebuilt"}}
+            # Disabling also clears delegation eligibility unless explicitly supplied.
+            if changes.get("enabled") is False:
+                changes.setdefault("delegatable", False)
+            candidate = {**existing, **changes}
+            definition = _validate_definition(existing["id"], candidate, candidate["personality"])
+            return self._save(Path(existing["file_path"]), definition)
 
-        if self.get_custom_count() >= MAX_CUSTOM_AGENTS:
-            raise ValueError(f"Maximum limit of {MAX_CUSTOM_AGENTS} custom agents reached.")
+    def _save(self, path: Path, definition: AgentDefinition) -> dict[str, Any]:
+        metadata = definition.model_dump(exclude={"id", "personality"})
+        # Include a distinct generation even when an edit restores earlier content.
+        metadata["_generation"] = uuid4().hex
+        personality = definition.personality.strip()
+        content = _dump_frontmatter(metadata, personality).encode("utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = None
+        try:
+            with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temporary:
+                temporary_path = Path(temporary.name)
+                temporary.write(content)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_path, path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
-        from app.tools.registry import validate_tool_grants
-
-        validate_tool_grants(config.get("tools", []))
-        metadata = {
-            "display_name": config.get("display_name", agent_id.capitalize()),
-            "avatar": config.get("avatar", agent_id[0].upper())[:1],
-            "color": config.get("color", "#a855f7"),
-            "role": config.get("role", "Specialized Agent"),
-            "description": config.get("description", ""),
-            "model_preset": config.get("model_preset", "cloud_free"),
-            "tools": list(config.get("tools", [])),
-            "routing_signals": list(config.get("routing_signals", [agent_id])),
-            "is_prebuilt": False,
+        saved = {
+            **definition.model_dump(),
+            "personality": personality,
+            "revision": sha256(content).hexdigest(),
+            "file_path": str(path),
         }
-
-        personality = config.get("personality", f"# {metadata['display_name']}\n\nYou are a specialized agent.").strip()
-        file_content = _dump_frontmatter(metadata, personality)
-
-        target_file = _get_agents_dir() / f"{agent_id}.soul.md"
-        target_file.parent.mkdir(parents=True, exist_ok=True)
-        target_file.write_text(file_content, encoding="utf-8")
-
-        self.load_all_agents(force_reload=True)
-        created = self.get_agent(agent_id)
-        if not created:
-            raise RuntimeError(f"Failed to load newly created agent '{agent_id}'.")
-        return created
-
-    def update_agent(self, agent_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        """Update an existing agent's configuration or personality."""
-        existing = self.get_agent(agent_id)
-        if not existing:
-            raise KeyError(f"Agent '{agent_id}' not found.")
-
-        from app.tools.registry import validate_tool_grants
-
-        validate_tool_grants(updates.get("tools", existing["tools"]), allow_wildcard=existing["is_prebuilt"])
-
-        file_path = Path(existing["file_path"])
-        metadata = {
-            "display_name": updates.get("display_name", existing["display_name"]),
-            "avatar": str(updates.get("avatar", existing["avatar"]))[:1],
-            "color": updates.get("color", existing["color"]),
-            "role": updates.get("role", existing["role"]),
-            "description": updates.get("description", existing["description"]),
-            "model_preset": updates.get("model_preset", existing["model_preset"]),
-            "tools": list(updates.get("tools", existing["tools"])),
-            "routing_signals": list(updates.get("routing_signals", existing["routing_signals"])),
-            "is_prebuilt": existing["is_prebuilt"],
-            "knowledge": existing["knowledge"],
-            "enabled": existing["enabled"],
-            "delegatable": existing["delegatable"],
-        }
-
-        personality = updates.get("personality", existing["personality"]).strip()
-        file_content = _dump_frontmatter(metadata, personality)
-        file_path.write_text(file_content, encoding="utf-8")
-
-        self.load_all_agents(force_reload=True)
-        updated = self.get_agent(agent_id)
-        if not updated:
-            raise RuntimeError(f"Failed to reload agent '{agent_id}' after update.")
-        return updated
+        self._cache[definition.id] = saved
+        return deepcopy(saved)
 
     def delete_agent(self, agent_id: str) -> bool:
-        """Delete a custom agent. Rejects deletion of prebuilt agents."""
-        existing = self.get_agent(agent_id)
-        if not existing:
-            raise KeyError(f"Agent '{agent_id}' not found.")
-
-        if existing.get("is_prebuilt"):
-            raise ValueError(f"Cannot delete prebuilt agent '{agent_id}'. You may edit it instead.")
-
-        file_path = Path(existing["file_path"])
-        if file_path.exists():
-            file_path.unlink()
-
-        self.load_all_agents(force_reload=True)
-        return True
+        """Delete a custom agent."""
+        with _STORE_LOCK:
+            self.load_all_agents(force_reload=True)
+            existing = self.get_agent(agent_id)
+            if not existing:
+                raise KeyError(f"Agent '{agent_id}' not found.")
+            if existing["is_prebuilt"]:
+                raise ValueError(f"Cannot delete prebuilt agent '{agent_id}'. You may edit it instead.")
+            Path(existing["file_path"]).unlink()
+            del self._cache[existing["id"]]
+            return True
 
     def build_system_prompt(self, agent_id: str) -> str:
-        """Build the complete system prompt for a specific agent.
-
-        Combines the agent's personality with global behavioral guidelines.
-        """
-        agent = self.get_agent(agent_id)
-        if not agent:
-            agent = self.get_agent("poseidon")
-
+        agent = self.get_agent(agent_id) or self.get_agent("poseidon")
         if not agent:
             return "You are Poseidon, a personal AI assistant. Be concise and direct."
-
-        personality = agent.get("personality", "").strip()
-        return personality
+        return agent["personality"]
 
     def get_routing_signals(self) -> dict[str, str]:
-        """Aggregate keyword routing signals mapped to agent IDs.
-
-        Returns a dictionary mapping lowercase trigger keyword -> agent_id.
-        """
         signals: dict[str, str] = {}
         for agent in self.load_all_agents():
-            aid = agent["id"]
-            for sig in agent.get("routing_signals", []):
-                cleaned = sig.strip().lower()
-                if cleaned:
-                    signals[cleaned] = aid
+            if agent["enabled"]:
+                for signal in agent["routing_signals"]:
+                    cleaned = signal.strip().lower()
+                    if cleaned:
+                        signals[cleaned] = agent["id"]
         return signals
 
     def reload(self) -> list[dict[str, Any]]:
-        """Force re-scan and reload of all agent souls."""
         return self.load_all_agents(force_reload=True)
 
 

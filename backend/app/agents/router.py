@@ -20,7 +20,10 @@ def route_request(user_text: str, default_agent: str = DEFAULT_PRIMARY_AGENT, ex
     Explicit selections never silently fall back: callers can display a useful
     ``unknown_agent`` response rather than pretending a different agent ran.
     """
-    available = [a['id'] for a in soul_store.load_all_agents()]
+    agents = soul_store.load_all_agents()
+    available = [agent["id"] for agent in agents if agent["enabled"]]
+    if any(agent["id"] == default_agent and not agent["enabled"] for agent in agents):
+        default_agent = DEFAULT_PRIMARY_AGENT
     if explicit_agent_id:
         candidate = explicit_agent_id.lower().strip()
         if candidate not in available:
@@ -48,7 +51,7 @@ def route_request(user_text: str, default_agent: str = DEFAULT_PRIMARY_AGENT, ex
     lower_text = cleaned.lower()
     signals = soul_store.get_routing_signals()
     for sig, aid in signals.items():
-        if sig == "default":
+        if sig == "default" or aid not in available:
             continue
         if re.search(r"\b" + re.escape(sig) + r"\b", lower_text):
             return aid

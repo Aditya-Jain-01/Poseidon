@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.agents.definitions import AgentDefinition, KnowledgeGrant, definition_from_soul
+from app.agents.definitions import LegacyAgentDefinition as AgentDefinition, KnowledgeGrant, definition_from_soul
 from app.agents.profiles import SoulStore
 
 
@@ -18,7 +18,7 @@ def test_legacy_custom_agent_keeps_direct_use_without_new_access(tmp_path, monke
     agent = SoulStore().get_agent("coach")
     assert agent["enabled"] is True
     assert agent["delegatable"] is False
-    assert agent["knowledge"] == {"brain": "none", "brain_source_ids": [], "facts": False, "episodes": False}
+    assert agent["knowledge_grants"] == {"brain": {"mode": "none", "source_ids": []}, "facts": False, "episodes": False}
     assert agent["tools"] == ["notes_reminders_read"]
     assert len(agent["revision"]) == 64
 
@@ -66,6 +66,6 @@ def test_legacy_update_preserves_new_access_fields(tmp_path, monkeypatch):
         "enabled: true\ndelegatable: true\n---\nCoach persona.\n", encoding="utf-8",
     )
     store = SoulStore()
-    updated = store.update_agent("coach", {"description": "Updated"})
-    assert updated["knowledge"]["brain_source_ids"] == ["source-1"]
+    updated = store.update_agent("coach", {"description": "Updated"}, revision=store.get_agent("coach")["revision"])
+    assert updated["knowledge_grants"]["brain"]["source_ids"] == ["source-1"]
     assert updated["delegatable"] is True

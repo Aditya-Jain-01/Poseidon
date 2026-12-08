@@ -107,7 +107,7 @@ export default function AgentView() {
   async function saveAgent(payload) {
     setSaving(true);
     try {
-      if (editorAgent) await updateAgent(editorAgent.id, payload);
+      if (editorAgent) await updateAgent(editorAgent.id, { ...payload, revision: editorAgent.revision });
       else {
         const created = await createAgent(payload);
         setActiveAgentId(created.id);
