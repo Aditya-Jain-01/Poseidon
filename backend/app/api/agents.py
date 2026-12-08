@@ -10,27 +10,33 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, StrictBool
 
-from app.agents.profiles import soul_store
+from app.agents.definitions import AgentId, DisplayName, KnowledgeGrants
+from app.agents.profiles import AgentConflictError, soul_store
 from app.agents.providers import llm_provider
 
 
 class CreateAgentRequest(BaseModel):
     """Payload for creating a new custom agent."""
-    display_name: str
+    id: AgentId | None = None
+    display_name: DisplayName
     avatar: str = Field(default="A", max_length=1)
     color: str = Field(default="#a855f7")
     role: str = Field(default="Specialized Agent")
     description: str = Field(default="")
     personality: str = Field(default="")
-    model_preset: str = Field(default="cloud_free")
+    model_preset: str = Field(default="local")
     tools: list[str] = Field(default_factory=list)
     routing_signals: list[str] = Field(default_factory=list)
+    knowledge_grants: KnowledgeGrants = Field(default_factory=KnowledgeGrants)
+    enabled: StrictBool = True
+    delegatable: StrictBool = False
 
 
 class UpdateAgentRequest(BaseModel):
     """Payload for updating an existing agent (partial updates supported)."""
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     display_name: str | None = None
     avatar: str | None = None
     color: str | None = None
@@ -40,6 +46,9 @@ class UpdateAgentRequest(BaseModel):
     model_preset: str | None = None
     tools: list[str] | None = None
     routing_signals: list[str] | None = None
+    knowledge_grants: KnowledgeGrants | None = None
+    enabled: StrictBool | None = None
+    delegatable: StrictBool | None = None
 
 
 class UpdateLLMRequest(BaseModel):
@@ -70,11 +79,13 @@ async def get_agent(agent_id: str) -> dict[str, Any]:
 
 @router.post("/agents", status_code=201)
 async def create_agent(req: CreateAgentRequest) -> dict[str, Any]:
-    """Create a new custom agent. Max 2 custom agents allowed."""
+    """Create a custom agent within the configured limit."""
     try:
         config = req.model_dump()
         created = soul_store.create_agent(config)
         return created
+    except AgentConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except RuntimeError as exc:
@@ -84,12 +95,16 @@ async def create_agent(req: CreateAgentRequest) -> dict[str, Any]:
 @router.put("/agents/{agent_id}")
 async def update_agent(agent_id: str, req: UpdateAgentRequest) -> dict[str, Any]:
     """Update an existing agent's personality, tools, routing signals, or model preset."""
-    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    updates = req.model_dump(exclude={"revision"}, exclude_none=True)
     if not updates:
         raise HTTPException(status_code=400, detail="No update fields provided.")
     try:
-        updated = soul_store.update_agent(agent_id, updates)
+        updated = soul_store.update_agent(agent_id, updates, revision=req.revision)
         return updated
+    except AgentConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except RuntimeError as exc:

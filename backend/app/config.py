@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     poseidon_db_path: Path = Field(default=_PROJECT_ROOT / "memory-store" / "state.db")
     poseidon_checkpoint_db_path: Path | None = None
     agents_dir: Path = Field(default=_PROJECT_ROOT / "memory-store" / "agents")
+    poseidon_max_custom_agents: int = Field(default=10, ge=0)
     llm_config_path: Path = Field(default=_PROJECT_ROOT / "memory-store" / "llm_config.json")
     poseidon_brain_vault_path: Path | None = None
     poseidon_brain_allow_remote_model: bool = Field(default=False)

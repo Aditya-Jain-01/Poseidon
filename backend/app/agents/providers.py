@@ -132,11 +132,25 @@ class LLMProvider:
         except Exception as e:
             raise RuntimeError("Unable to save provider configuration") from None
 
-    def _resolve_runtime_config(self, agent_id: str = "poseidon") -> dict[str, Any]:
+    def validate_definition_model(self, agent_id: str, preset: str) -> None:
+        """Check that a saved definition has a resolvable model configuration."""
+        if preset != "env" and preset not in self._providers:
+            raise ValueError(f"Unknown model preset '{preset}'.")
+        config = self._resolve_runtime_config(agent_id, definition_preset=preset)
+        resolved_preset = config["preset"]
+        if resolved_preset != "env" and resolved_preset not in self._providers:
+            raise ValueError(f"Unknown model preset override '{resolved_preset}'.")
+        model = config["model"]
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"No model configured for agent '{agent_id}'.")
+
+    def _resolve_runtime_config(
+        self, agent_id: str = "poseidon", *, definition_preset: str | None = None
+    ) -> dict[str, Any]:
         """Resolve full connection parameters for an agent from .env or overrides."""
         aid = agent_id.lower()
         override = self._agent_overrides.get(aid, {})
-        preset = override.get("preset")
+        preset = override.get("preset") or definition_preset
 
         if not preset and aid != "poseidon":
             from app.agents.profiles import soul_store
@@ -231,7 +245,22 @@ class LLMProvider:
 
         try:
             import asyncio
-            await asyncio.wait_for(client.models.list(), timeout=5.0)
+            models = await asyncio.wait_for(client.models.list(), timeout=5.0)
+            model_id = conf["model"]
+            listed_ids = {model.id for model in models.data}
+            if conf["preset"] == "local":
+                listed_ids = {name.removesuffix(":latest") for name in listed_ids}
+                model_id = model_id.removesuffix(":latest")
+            if model_id not in listed_ids:
+                return {
+                    "agent_id": agent_id,
+                    "available": False,
+                    "status": "model_unavailable",
+                    "preset": conf["preset"],
+                    "model": conf["model"],
+                    "base_url": conf["base_url"],
+                    "message": f"Endpoint is reachable but does not list model '{conf['model']}'.",
+                }
             return {
                 "agent_id": agent_id,
                 "available": True,

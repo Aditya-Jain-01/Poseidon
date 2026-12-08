@@ -1,11 +1,13 @@
 """Unit tests for SoulStore and agent system."""
 
 import gc
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from app.agents.profiles import SoulStore, _parse_frontmatter, _dump_frontmatter, PREBUILT_IDS, MAX_CUSTOM_AGENTS
+from app.agents.profiles import AgentConflictError, SoulStore
 import app.agents.profiles as soul_module
 
 
@@ -104,14 +106,12 @@ class TestSoulStore(unittest.TestCase):
         self.assertFalse((self.test_agents_dir / "triton.soul.md").exists())
 
     def test_custom_agent_limit_enforced(self):
-        """Ensure maximum of 2 custom agents is strictly enforced."""
-        self.store.create_agent({"id": "custom1", "display_name": "Custom 1"})
-        self.store.create_agent({"id": "custom2", "display_name": "Custom 2"})
-
-        with self.assertRaises(ValueError) as ctx:
-            self.store.create_agent({"id": "custom3", "display_name": "Custom 3"})
-
-        self.assertIn("Maximum limit", str(ctx.exception))
+        """Count saved drafts toward the configured maximum."""
+        self.assertEqual(soul_module.settings.poseidon_max_custom_agents, 10)
+        with patch.object(soul_module.settings, "poseidon_max_custom_agents", 1):
+            self.store.create_agent({"id": "draft", "enabled": False})
+            with self.assertRaisesRegex(ValueError, "Maximum limit of 1"):
+                SoulStore().create_agent({"id": "another"})
 
     def test_prevent_prebuilt_deletion(self):
         """Ensure prebuilt agents cannot be deleted."""
@@ -125,10 +125,57 @@ class TestSoulStore(unittest.TestCase):
         updated = self.store.update_agent(
             "poseidon",
             {"description": "Updated assistant description", "model_preset": "cloud_free"},
+            revision=self.store.get_agent("poseidon")["revision"],
         )
         self.assertEqual(updated["description"], "Updated assistant description")
         self.assertEqual(updated["model_preset"], "cloud_free")
         self.assertTrue(updated["is_prebuilt"])
+
+    def test_concurrent_edits_from_same_revision(self):
+        original = self.store.create_agent({"id": "coach", "description": "Original"})
+
+        def edit(description):
+            try:
+                return SoulStore().update_agent("coach", {"description": description}, revision=original["revision"])
+            except AgentConflictError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first, second = workers.map(edit, ["First edit", "Second edit"])
+        self.assertNotEqual(first is None, second is None)
+        self.assertEqual(SoulStore().get_agent("coach"), first or second)
+
+    def test_failed_replace_preserves_saved_definition(self):
+        original = self.store.create_agent({"id": "coach"})
+        with patch("app.agents.profiles.os.replace", side_effect=OSError("replace failed")):
+            with self.assertRaisesRegex(OSError, "replace failed"):
+                self.store.update_agent("coach", {"description": "Unsaved"}, revision=original["revision"])
+        self.assertEqual(SoulStore().get_agent("coach"), original)
+        self.assertEqual(list(self.test_agents_dir.glob("*.tmp")), [])
+
+    def test_manual_file_edit_invalidates_revision(self):
+        original = self.store.create_agent({"id": "coach"})
+        path = Path(original["file_path"])
+        with path.open("a", encoding="utf-8") as soul:
+            soul.write("\nA manual edit.\n")
+        with self.assertRaises(AgentConflictError):
+            self.store.update_agent("coach", {"description": "Stale edit"}, revision=original["revision"])
+        self.assertTrue(SoulStore().get_agent("coach")["personality"].endswith("A manual edit."))
+
+    def test_legacy_agent_keeps_direct_access_and_defaults_to_no_knowledge_grants(self):
+        path = self.test_agents_dir / "legacy.soul.md"
+        path.write_text("---\ntools: [calendar_read]\n---\nLegacy instructions.", encoding="utf-8")
+        original = self.store.reload()[-1]
+        self.assertTrue(original["enabled"])
+        self.assertFalse(original["delegatable"])
+        self.assertEqual(original["knowledge_grants"], {
+            "brain": {"mode": "none", "source_ids": []}, "facts": False, "episodes": False,
+        })
+        self.store.update_agent("legacy", {"description": "Edited"}, revision=original["revision"])
+        saved = SoulStore().get_agent("legacy")
+        self.assertEqual(saved["knowledge_grants"], original["knowledge_grants"])
+        self.assertEqual(saved["tools"], ["calendar_read"])
+        self.assertEqual(saved["personality"], "Legacy instructions.")
 
     def test_build_system_prompt(self):
         """Verify prompt generation returns the markdown persona."""

@@ -191,16 +191,11 @@ export function AgentProvider({ children }) {
   }, [agents, checkAgentHealth]);
 
   const activeAgent = agents.find((a) => a.id === activeAgentId) || agents[0] || null;
-  const customAgentCount = agents.filter((a) => !a.is_prebuilt).length;
-  const canCreateCustom = customAgentCount < 2;
-
   const value = {
     agents,
     activeAgentId,
     setActiveAgentId,
     activeAgent,
-    customAgentCount,
-    canCreateCustom,
     llmSettings,
     isLoading,
     error,
