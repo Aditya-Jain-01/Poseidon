@@ -10,6 +10,35 @@ from app.runtime.approval_store import ApprovalStore, ExecutionStore
 from app.security.sandbox import ExecutionTimeoutError
 
 
+@pytest.mark.asyncio
+async def test_worker_cannot_execute_granted_write(tmp_path):
+    from app.runtime.graph import _initial_state
+
+    llm = AsyncMock(side_effect=[{'tool_calls': [call(title='Meeting')]}, {'content': 'denied'}])
+    executor = AsyncMock()
+    runtime = HarnessRuntime(InMemorySaver(), services(tmp_path / 'worker.db', llm, executor))
+    state = _initial_state(event(), 'worker', 'poseidon', runtime.services, mode='worker')
+    result = await runtime.graph.ainvoke(state, runtime.config('worker'))
+    assert result['tool_results'][0]['result']['error'] == 'denied'
+    assert 'calendar_create' not in {s['function']['name'] for s in llm.await_args_list[0].kwargs['tools']}
+    executor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_revoked_tool_cannot_execute_from_checkpoint(tmp_path):
+    allowed = ['calendar_create', 'calendar_read']
+    llm = AsyncMock(side_effect=[{'tool_calls': [call(title='Meeting')]}, {'content': 'denied'}])
+    executor = AsyncMock()
+    runtime = HarnessRuntime(InMemorySaver(), services(tmp_path / 'revocation.db', llm, executor, schemas=allowed))
+    first = await run_agent(event(), 'revocation', runtime=runtime)
+    allowed.remove('calendar_create')
+    allowed.append('crm_read')
+    result = await resume_approval(first['approval_request']['id'], 'approved', runtime=runtime)
+    assert result['approval_request'] is None
+    executor.assert_not_awaited()
+    assert [s['function']['name'] for s in llm.await_args.kwargs['tools']] == ['calendar_read']
+
+
 def event(thread='test-thread', text='hello'):
     return InboundEvent(actor=ActorContext(owner_id='local_owner', is_operator=True),
                         conversation_key=ConversationKey(owner_id='local_owner', channel='web', channel_account_id='local_browser', thread_id=thread), text=text)

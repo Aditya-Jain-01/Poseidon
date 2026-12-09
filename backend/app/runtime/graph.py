@@ -1,18 +1,20 @@
 """Injected, checkpointed LangGraph runtime with native interrupt/resume."""
 from __future__ import annotations
 import asyncio
+from copy import deepcopy
 from dataclasses import dataclass, field
 import json
 from typing import Any, Callable
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from app.agents import DEFAULT_PRIMARY_AGENT, qa_agent
+from app.agents.profiles import soul_store
 from app.config import settings
 from app.models import InboundEvent, ConversationKey, ToolCall, ToolExecutionContext, ApprovalDecision, RunResult
 from app.memory.memory_engine import memory_engine
 from app.runtime.approval_store import ApprovalStore, ExecutionStore
-from app.runtime.state import AgentState
+from app.runtime.state import AgentState, ExecutionScope
 from app.runtime.trajectory import trajectory_store
 from app.security.risk_analyzer import RiskAnalyzer
 from app.security.note_guard import NoteGuard
@@ -46,13 +48,42 @@ class HarnessServices:
             self.guardrails = GuardrailStore(self.approvals.db_path)
 
 
-def _allowed(services, agent_id, name):
-    schemas = (services.tool_schemas or services.tools.schemas_for_agent)(agent_id)
-    return name in {s['function']['name'] for s in schemas}
+def _current_schemas(services, agent_id):
+    profile = soul_store.get_agent(agent_id)
+    if profile is not None and not profile.get('enabled', True):
+        return []
+    return (services.tool_schemas or services.tools.schemas_for_agent)(agent_id)
 
 
-def _allowed_names(services, agent_id):
-    return [s['function']['name'] for s in (services.tool_schemas or services.tools.schemas_for_agent)(agent_id)]
+def _new_scope(services, agent_id, mode='direct') -> ExecutionScope:
+    profile = soul_store.get_agent(agent_id) or {}
+    return {
+        'mode': mode,
+        'agent_id': agent_id,
+        'revision': profile.get('revision', ''),
+        'instructions': soul_store.build_system_prompt(agent_id),
+        # The primary agent uses environment defaults unless the provider has an override.
+        'model_preset': 'env' if agent_id == DEFAULT_PRIMARY_AGENT else profile.get('model_preset') or 'env',
+        'tool_ids': [schema['function']['name'] for schema in _current_schemas(services, agent_id)],
+        'knowledge_grants': deepcopy(profile.get('knowledge_grants', {})),
+    }
+
+
+def _scope(services, state):
+    return state.get('execution_scope') or _new_scope(services, state['active_agent'])
+
+
+def _effective_schemas(services, scope):
+    return [
+        schema for schema in _current_schemas(services, scope['agent_id'])
+        if schema['function']['name'] in scope['tool_ids']
+        and (scope['mode'] not in {'worker', 'preview'}
+             or services.tools.is_read_only(schema['function']['name']))
+    ]
+
+
+def _allowed_names(services, state):
+    return [schema['function']['name'] for schema in _effective_schemas(services, _scope(services, state))]
 
 
 def _tool_message(call, result):
@@ -78,7 +109,13 @@ def build_graph(checkpointer, services):
     async def agent_node(state):
         if state['iteration_count'] >= settings.poseidon_max_iterations:
             return {'messages': [AIMessage(content='I stopped because this request exceeded the configured execution limit.')], 'pending_tool_calls': [], 'current_tool_call': None}
-        result = await (services.llm_call or qa_agent.call)(state['active_agent'], state['messages'], tools=(services.tool_schemas or services.tools.schemas_for_agent)(state['active_agent']))
+        scope = _scope(services, state)
+        tools = _effective_schemas(services, scope)
+        if services.llm_call:
+            result = await services.llm_call(state['active_agent'], state['messages'], tools=tools)
+        else:
+            result = await qa_agent.call(state['active_agent'], state['messages'], tools=tools,
+                                         soul_prompt=scope['instructions'], model_preset=scope['model_preset'])
         calls = []
         for call in result.get('tool_calls') or []:
             calls.append(ToolCall.model_validate(call).model_dump())
@@ -89,7 +126,7 @@ def build_graph(checkpointer, services):
             raise ValueError('Tool-call IDs must be unique within a run')
         message = AIMessage(content=result.get('content') or '', tool_calls=[{'id': c['id'], 'name': c['name'], 'args': c['arguments'], 'type': 'tool_call'} for c in calls])
         trajectory_store.record(state['run_id'], 'agent', agent_id=state['active_agent'], conversation_key=state['conversation_key'], tool_calls=len(calls))
-        return {'messages': [message], 'iteration_count': state['iteration_count'] + 1, 'pending_tool_calls': calls, 'current_tool_call': None}
+        return {'execution_scope': scope, 'messages': [message], 'iteration_count': state['iteration_count'] + 1, 'pending_tool_calls': calls, 'current_tool_call': None}
 
     async def select_call(state):
         queue = list(state.get('pending_tool_calls', []))
@@ -105,7 +142,11 @@ def build_graph(checkpointer, services):
         context = ToolExecutionContext(actor=state['actor'], conversation_key=state['conversation_key'], run_id=state['run_id'], agent_id=state['active_agent'], is_tainted=state['is_tainted'], taint_sources=state['taint_sources'])
         # Tests may deliberately inject a policy-tier double. Production has
         # no override and always uses the authoritative ToolPolicyService.
-        if services.tool_tier is not None:
+        scope = _scope(services, state)
+        allowed_names = [schema['function']['name'] for schema in _effective_schemas(services, scope)]
+        if call['name'] not in allowed_names:
+            policy = {'decision': 'deny', 'reasons': ['Tool is outside the execution scope']}
+        elif services.tool_tier is not None:
             tier = services.tool_tier(call['name'])
             policy = {'decision': 'require_approval' if tier == 'approval_required' else 'allow', 'reasons': [], 'policy_version': 'test-adapter'}
             if tier == 'guarded_auto' and call['name'] == 'notes_reminders_create':
@@ -115,8 +156,9 @@ def build_graph(checkpointer, services):
                 elif verdict.verdict == 'suspicious':
                     policy = {'decision': 'require_approval', 'reasons': verdict.reasons, 'policy_version': 'test-adapter'}
         else:
-            policy = services.tools.decide(call, context, agent_allowed_tools=_allowed_names(services, state['active_agent']), calls_used=state['tool_call_count'], max_calls=settings.poseidon_max_tool_calls).model_dump()
-        return {'pending_tool_calls': queue, 'current_tool_call': call, 'policy_decision': policy, 'approval_status': ''}
+            policy = services.tools.decide(call, context, agent_allowed_tools=allowed_names, calls_used=state['tool_call_count'], max_calls=settings.poseidon_max_tool_calls).model_dump()
+        return {'execution_scope': scope, 'pending_tool_calls': queue, 'current_tool_call': call,
+                'policy_decision': policy, 'approval_status': ''}
 
     def route_call(state):
         if not state.get('current_tool_call'):
@@ -137,7 +179,7 @@ def build_graph(checkpointer, services):
         services.approvals.validate(row, state['user_id'], call, state['conversation_key'], policy_version=state['policy_decision'].get('policy_version'))
         if row['status'] not in {decision.decision, 'consumed' if decision.decision == 'approved' else 'denied'}:
             raise ValueError('Approval decision was not resolved by the trusted endpoint')
-        if not _allowed(services, state['active_agent'], call['name']):
+        if call['name'] not in _allowed_names(services, state):
             return {'approval_status': 'denied', 'policy_decision': {'decision': 'deny', 'reasons': ['Agent permission revoked']}}
         return {'approval_status': decision.decision, 'pending_approvals': []}
 
@@ -149,7 +191,7 @@ def build_graph(checkpointer, services):
             return _finish_call(state, {'error': 'denied', 'detail': 'Action denied. No changes were made.'})
         if services.guardrails.is_paused():
             return _finish_call(state, {'error': 'paused', 'detail': 'Tool execution is paused by the operator.'})
-        if not _allowed(services, state['active_agent'], call['name']):
+        if call['name'] not in _allowed_names(services, state):
             return _finish_call(state, {'error': 'permission_denied'})
         if state['tool_call_count'] >= settings.poseidon_max_tool_calls:
             return _finish_call(state, {'error': 'tool_call_limit'})
@@ -243,15 +285,19 @@ def get_runtime(runtime=None):
     return resolved
 
 
-def _initial_state(event, run_id, agent_id, services):
-    hydrated = services.memory.hydrate_context(agent_id=agent_id, user_id=event.user_id, user_text=event.text, conversation_key=event.conversation_key)
+def _initial_state(event, run_id, agent_id, services, *, mode='direct'):
+    if mode in {'worker', 'preview'}:
+        messages, telemetry = [HumanMessage(content=event.text)], {}
+    else:
+        hydrated = services.memory.hydrate_context(agent_id=agent_id, user_id=event.user_id, user_text=event.text, conversation_key=event.conversation_key)
+        messages, telemetry = list(hydrated.messages), hydrated.telemetry
     tainted = event.is_tainted or is_channel_untrusted(event.channel)
-    return {'messages': list(hydrated.messages), 'user_id': event.user_id, 'channel': event.channel, 'run_id': run_id,
+    return {'execution_scope': _new_scope(services, agent_id, mode), 'messages': messages, 'user_id': event.user_id, 'channel': event.channel, 'run_id': run_id,
             'conversation_key': event.conversation_key.model_dump(), 'actor': event.actor.model_dump(), 'user_text': event.text,
             'iteration_count': 0, 'tool_call_count': 0, 'is_tainted': tainted,
             'taint_sources': list(dict.fromkeys([*event.taint_sources, *([event.channel] if tainted else [])])),
             'pending_approvals': [], 'active_agent': agent_id, 'tool_results': [], 'approval_status': '',
-            'current_tool_call': None, 'pending_tool_calls': [], 'memory_context': hydrated.telemetry, 'policy_decision': {}}
+            'current_tool_call': None, 'pending_tool_calls': [], 'memory_context': telemetry, 'policy_decision': {}}
 
 
 def _response(result, runtime):

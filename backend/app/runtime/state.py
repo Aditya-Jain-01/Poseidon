@@ -4,11 +4,21 @@ Assembled per run and persisted by the injected LangGraph checkpointer.
 This TypedDict is the state that flows through every node in the graph.
 """
 
-from typing import Annotated
+from typing import Annotated, Literal, NotRequired
 from typing_extensions import TypedDict
 from langgraph.graph.message import add_messages
 from langchain_core.messages import BaseMessage
 from app.models import InboundEvent
+
+
+class ExecutionScope(TypedDict):
+    mode: Literal['direct', 'supervisor', 'worker', 'preview']
+    agent_id: str
+    revision: str
+    instructions: str
+    model_preset: str | None
+    tool_ids: list[str]
+    knowledge_grants: dict
 
 
 class AgentState(TypedDict):
@@ -38,3 +48,4 @@ class AgentState(TypedDict):
     user_text: str
     memory_context: dict
     policy_decision: dict
+    execution_scope: NotRequired[ExecutionScope]

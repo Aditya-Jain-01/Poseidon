@@ -28,6 +28,10 @@ class ToolAccess:
     def get(self, name: str) -> dict[str, Any] | None:
         return get_tool(name)
 
+    def is_read_only(self, name: str) -> bool:
+        tool = self.get(name)
+        return bool(tool and not tool['has_side_effects'] and tool['base_tier'] == 'auto')
+
     def decide(self, call: ToolCall | dict[str, Any], context: ToolExecutionContext, *, agent_allowed_tools: list[str], calls_used: int, max_calls: int) -> PolicyDecision:
         return self._policy.evaluate(call, context, agent_allowed_tools=agent_allowed_tools, calls_used=calls_used, max_calls=max_calls)
 

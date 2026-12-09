@@ -97,9 +97,10 @@ def _to_openai_messages(messages: list[BaseMessage]) -> list[dict[str, Any]]:
     return result
 
 
-def _inject_agent_soul(agent_id: str, messages: list[BaseMessage]) -> list[BaseMessage]:
+def _inject_agent_soul(agent_id: str, messages: list[BaseMessage], soul_prompt: str | None = None) -> list[BaseMessage]:
     """Ensure system prompt contains agent persona and memory context cleanly."""
-    soul_prompt = soul_store.build_system_prompt(agent_id)
+    if soul_prompt is None:
+        soul_prompt = soul_store.build_system_prompt(agent_id)
     if not messages:
         return [SystemMessage(content=soul_prompt)]
 
@@ -125,6 +126,9 @@ async def call(
     agent_id: str | list[BaseMessage] = "poseidon",
     messages: list[BaseMessage] | None = None,
     tools: list[dict[str, Any]] | None = None,
+    *,
+    soul_prompt: str | None = None,
+    model_preset: str | None = None,
 ) -> AgentResult:
     """Execute inference for the specified agent.
 
@@ -144,11 +148,12 @@ async def call(
     aid = (agent_id or "poseidon").lower()
     raw_messages = messages or []
 
-    context_messages = _inject_agent_soul(aid, raw_messages)
+    context_messages = _inject_agent_soul(aid, raw_messages, soul_prompt)
     openai_msgs = _to_openai_messages(context_messages)
 
-    conf = llm_provider.get_agent_resolved_config(aid)
-    client = llm_provider.get_client(aid)
+    selection = {'definition_preset': model_preset} if model_preset is not None else {}
+    conf = llm_provider.get_agent_resolved_config(aid, **selection)
+    client = llm_provider.get_client(aid, **selection)
     model = conf.get("model") or llm_provider.get_model(aid)
     base_url = conf.get("base_url", "")
     preset = conf.get("preset", "")
