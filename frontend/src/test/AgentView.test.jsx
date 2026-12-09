@@ -21,15 +21,7 @@ describe('AgentView', () => {
     };
     render(<AgentContext.Provider value={context}><AgentView /></AgentContext.Provider>);
 
-    expect(screen.queryByRole('button', { name: 'Edit profile' })).not.toBeInTheDocument();
-    const profile = screen.getByRole('button', { name: 'Details for Poseidon' });
-    fireEvent.click(profile);
-    expect(screen.getByRole('button', { name: 'Edit profile' })).toBeVisible();
-    fireEvent.click(profile);
-    expect(screen.queryByRole('button', { name: 'Edit profile' })).not.toBeInTheDocument();
-    context.setActiveAgentId.mockClear();
-
-    fireEvent.click(screen.getByRole('button', { name: 'New agent' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create agent' }));
     await screen.findByText('Read local calendar');
     expect(screen.getByRole('checkbox', { name: /Slack/ })).toBeDisabled();
     fireEvent.change(screen.getByPlaceholderText('Study Coach'), { target: { value: 'Study Coach' } });

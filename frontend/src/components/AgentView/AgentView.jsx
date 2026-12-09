@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Bot, Plus, RefreshCw, Settings2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Activity, ArrowRight, Bot, Plus, RefreshCw, Settings2, X } from 'lucide-react';
 import { fetchToolCatalog } from '../../api/agents';
 import { useAgents } from '../../context/AgentContext';
 import './AgentView.css';
@@ -25,7 +25,6 @@ function AgentEditor({ agent, catalog, onClose, onSave, saving }) {
   const [instructions, setInstructions] = useState(agent?.personality || '');
   const [modelPreset, setModelPreset] = useState(agent?.model_preset || 'local');
   const [tools, setTools] = useState(agent?.tools || []);
-  const [brainMode, setBrainMode] = useState(agent?.knowledge_grants?.brain?.mode || 'none');
   const [formError, setFormError] = useState('');
 
   function toggleTool(id) {
@@ -36,11 +35,7 @@ function AgentEditor({ agent, catalog, onClose, onSave, saving }) {
     event.preventDefault();
     setFormError('');
     try {
-      await onSave({ display_name: name.trim(), description: description.trim(), personality: instructions.trim(), model_preset: modelPreset, tools,
-        ...(brainMode !== (agent?.knowledge_grants?.brain?.mode || 'none') && {
-          knowledge_grants: { ...agent?.knowledge_grants, brain: { mode: brainMode, source_ids: [] } },
-        }),
-      });
+      await onSave({ display_name: name.trim(), description: description.trim(), personality: instructions.trim(), model_preset: modelPreset, tools });
       onClose();
     } catch (error) {
       setFormError(error.message || 'Could not save agent.');
@@ -63,11 +58,6 @@ function AgentEditor({ agent, catalog, onClose, onSave, saving }) {
             <option value="cloud_free">Configured cloud model</option><option value="cloud_paid">Configured paid model</option>
             <option value="custom">Custom endpoint</option>
           </select></label>
-          <label className="agent-field">Brain access for assignments<select value={brainMode} onChange={(event) => setBrainMode(event.target.value)}>
-            <option value="none">No notes</option>
-            {agent?.knowledge_grants?.brain?.mode === 'selected' && <option value="selected" disabled>Existing selected notes</option>}
-            <option value="all_owned">Allow selection from my indexed notes</option>
-          </select></label>
           <fieldset className="agent-tool-fieldset">
             <legend>Tools <span>Choose only what this agent needs</span></legend>
             {catalog.length === 0 && <p className="agent-form-note">Tool catalog unavailable. You can save the agent without tools.</p>}
@@ -85,8 +75,8 @@ function AgentEditor({ agent, catalog, onClose, onSave, saving }) {
   </div>;
 }
 
-export default function AgentView({ onGiveTask, onChat, chatBusy = false }) {
-  const { agents, setActiveAgentId, healthStatus, llmSettings, checkAgentHealth,
+export default function AgentView() {
+  const { agents, activeAgent, setActiveAgentId, healthStatus, llmSettings, checkAgentHealth,
     testAllConnections, createAgent, updateAgent, isLoading, error } = useAgents();
   const [catalog, setCatalog] = useState([]);
   const [catalogError, setCatalogError] = useState('');
@@ -101,12 +91,7 @@ export default function AgentView({ onGiveTask, onChat, chatBusy = false }) {
     return () => { active = false; };
   }, []);
 
-  const [detailsId, setDetailsId] = useState(null);
-  const detailRef = useRef(null);
-  const selected = agents.find((agent) => agent.id === detailsId);
-  useEffect(() => {
-    if (detailsId) detailRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [detailsId]);
+  const selected = activeAgent || agents[0];
   const selectedHealth = selected ? healthStatus[selected.id] : null;
   const selectedStatus = agentStatus(selectedHealth);
   const selectedModel = selected
@@ -133,47 +118,33 @@ export default function AgentView({ onGiveTask, onChat, chatBusy = false }) {
   return <main className="agent-view">
     <div className="agent-view-content">
       <header className="agent-page-head">
-        <div><h1>Agents</h1><p>Choose an agent for a chat or a Brain assignment.</p></div>
-        <button type="button" className="agent-button-primary agent-create" onClick={() => openEditor()} disabled={isLoading}><Plus size={17} /> New agent</button>
+        <div><span className="agent-kicker">POSEIDON / AGENTS</span><h1>Your agents</h1><p>Choose a specialist or create one for a specific job.</p></div>
+        <button type="button" className="agent-button-primary agent-create" onClick={() => openEditor()} disabled={isLoading}><Plus size={17} /> Create agent</button>
       </header>
 
       {error && <p className="agent-dashboard-error" role="alert">{error}</p>}
       {catalogError && <p className="agent-dashboard-error" role="status">{catalogError}</p>}
 
       {agents.length === 0 ? <section className="agent-empty"><Bot size={32} /><h2>{isLoading ? 'Loading agents…' : 'No agents yet'}</h2><p>{isLoading ? 'Reading local agent profiles.' : 'Create an agent to give it a name, instructions, and tools.'}</p></section> : <>
+        <div className="agent-list-heading"><h2>Available agents <span>{agents.length}</span></h2><button type="button" onClick={testAllConnections} disabled={isLoading}><RefreshCw size={15} /> Check connections</button></div>
         <div className="agent-card-grid" aria-label="Available agents">
           {agents.map((agent) => {
             const status = agentStatus(healthStatus[agent.id]);
-            const name = agent.display_name || agent.id;
-            const model = healthStatus[agent.id]?.model || llmSettings?.agent_overrides?.[agent.id]?.model || llmSettings?.agents?.[agent.id]?.model;
-            return <div key={agent.id} className="agent-card-entry"><button type="button" className={`agent-card${selected?.id === agent.id ? ' selected' : ''}`}
-              aria-label={`Details for ${name}`} aria-expanded={selected?.id === agent.id}
-              onClick={() => {
-                setActiveAgentId(agent.id);
-                setDetailsId((id) => id === agent.id ? null : agent.id);
-              }}>
-              <div className="agent-card-top"><AgentAvatar agent={agent} /><div><strong>{name}</strong><small>{agent.role || 'Agent'}</small></div><span className={`agent-health agent-health-${status.tone}`}><i />{status.label}</span></div>
-              <p>{agent.description || 'No description yet.'}</p>
-              <div className="agent-card-foot"><span>{model || 'Model not set'} · {agent.tools?.length || 0} tools</span></div>
-            </button>
-              <div className="agent-card-actions">
-                {onChat && <button type="button" className="agent-button-secondary" aria-label={`Chat with ${name}`}
-                  disabled={agent.enabled === false || chatBusy} onClick={() => onChat(agent.id)}>Chat</button>}
-                {onGiveTask && <button type="button" aria-label={`Review Brain notes with ${name}`} disabled={agent.enabled === false}
-                  onClick={() => onGiveTask(agent.id)}>Brain</button>}
-              </div>
-            </div>;
+            return <button type="button" key={agent.id} className={`agent-card${selected?.id === agent.id ? ' selected' : ''}`} onClick={() => setActiveAgentId(agent.id)} aria-pressed={selected?.id === agent.id}>
+              <div className="agent-card-top"><AgentAvatar agent={agent} /><span className={`agent-health agent-health-${status.tone}`}><i />{status.label}</span></div>
+              <strong>{agent.display_name || agent.id}</strong><p>{agent.description || agent.role || 'Custom agent'}</p>
+              <div className="agent-card-foot"><span>{agent.is_prebuilt ? 'Built in' : 'Custom'} · {agent.tools?.length || 0} tools</span><ArrowRight size={16} /></div>
+            </button>;
           })}
         </div>
 
-        {selected && <section ref={detailRef} className="agent-detail" aria-label={`${selected.display_name} details`}>
+        {selected && <section className="agent-detail" aria-label={`${selected.display_name} details`}>
           <div className="agent-detail-head"><div className="agent-detail-identity"><AgentAvatar agent={selected} large /><div><span className="agent-kicker">SELECTED AGENT</span><h2>{selected.display_name || selected.id}</h2><p>{selected.role || 'Agent'}</p></div></div><div className="agent-detail-actions"><button type="button" className="agent-button-secondary" onClick={() => checkAgentHealth(selected.id)} disabled={selectedStatus.tone === 'checking'}><Activity size={16} /> Test connection</button><button type="button" className="agent-button-secondary" onClick={() => openEditor(selected)}><Settings2 size={16} /> Edit profile</button></div></div>
           <div className="agent-detail-grid">
             <div className="agent-detail-main"><h3>Purpose</h3><p>{selected.description || 'No description yet.'}</p><h3>Instructions</h3><pre className="agent-instructions">{selected.personality || 'No instructions yet.'}</pre></div>
             <aside className="agent-detail-meta"><div><span>Model</span><strong>{selectedModel}</strong></div><div><span>Connection</span><strong>{selectedStatus.label}</strong>{selectedHealth?.message && <small>{selectedHealth.message}</small>}</div><div><span>Tools</span><strong>{selected.tools?.length || 0} assigned</strong><div className="agent-tool-tags">{selected.tools?.map((id) => <span key={id} title={id}>{catalogById[id]?.label || id}</span>)}</div></div><div><span>Routing signals</span><strong>{selected.routing_signals?.length || 0} configured</strong></div></aside>
           </div>
         </section>}
-        <div className="agent-list-heading agent-connection-actions"><button type="button" onClick={testAllConnections} disabled={isLoading}><RefreshCw size={15} /> Check connections</button></div>
       </>}
     </div>
     {editorOpen && <AgentEditor key={editorAgent?.id || 'new'} agent={editorAgent} catalog={catalog} saving={saving} onSave={saveAgent} onClose={() => setEditorOpen(false)} />}
