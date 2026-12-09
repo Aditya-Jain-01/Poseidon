@@ -136,9 +136,11 @@ class TestAgentsAdapterAPI(unittest.TestCase):
             self.assertEqual(response.status_code, 400, response.text)
             self.assertEqual(self.client.get("/agents/study_coach").json(), original)
 
-        response = self.client.put("/agents/study_coach", json={
-            "revision": original["revision"], "enabled": True, "delegatable": True, "description": "Guide exam review.",
-        })
+        with patch.object(agents_adapter_module.llm_provider, "check_availability", new_callable=AsyncMock,
+                          return_value={"available": True}):
+            response = self.client.put("/agents/study_coach", json={
+                "revision": original["revision"], "enabled": True, "delegatable": True, "description": "Guide exam review.",
+            })
         self.assertEqual(response.status_code, 200, response.text)
         edited = response.json()
         self.assertNotEqual(edited["revision"], original["revision"])
@@ -163,6 +165,37 @@ class TestAgentsAdapterAPI(unittest.TestCase):
             self.assertEqual(route_request("Help me study"), "poseidon")
             with self.assertRaises(UnknownAgentError):
                 route_request("Help me study", explicit_agent_id="study_coach")
+
+    def test_disabled_drafts_count_toward_configured_cap(self):
+        from app.config import settings
+
+        with patch.object(settings, "poseidon_max_custom_agents", 1):
+            first = self.client.post("/agents", json={"display_name": "Study Coach", "enabled": False})
+            self.assertEqual(first.status_code, 201, first.text)
+            second = self.client.post("/agents", json={"display_name": "Second Coach", "enabled": False})
+            self.assertEqual(second.status_code, 400, second.text)
+            self.assertEqual(self.client.get("/agents/study_coach").json(), first.json())
+
+    def test_failed_enable_preserves_draft(self):
+        created = self.client.post("/agents", json={"id": "study_coach", "display_name": "Study Coach",
+                                                    "enabled": False})
+        self.assertEqual(created.status_code, 201, created.text)
+        draft = created.json()
+        path = self.agents_dir / "study_coach.soul.md"
+        original = path.read_bytes()
+        with patch.object(agents_adapter_module.llm_provider, "check_availability", new_callable=AsyncMock,
+                          side_effect=[{"available": False}, {"available": True}]) as check:
+            update = {"enabled": True, "revision": draft["revision"], "model_preset": "env"}
+            failed = self.client.put("/agents/study_coach", json=update)
+            self.assertEqual(failed.status_code, 409, failed.text)
+            check.assert_awaited_once_with("study_coach", definition_preset="env")
+            self.assertEqual(path.read_bytes(), original)
+            agents_adapter_module.soul_store = SoulStore()
+            self.assertEqual(self.client.get("/agents/study_coach").json(), draft)
+            enabled = self.client.put("/agents/study_coach", json=update)
+            self.assertEqual(enabled.status_code, 200, enabled.text)
+            agents_adapter_module.soul_store = SoulStore()
+            self.assertTrue(self.client.get("/agents/study_coach").json()["enabled"])
 
     def test_llm_health_checks_for_the_configured_model(self):
         from app.agents.providers import llm_provider

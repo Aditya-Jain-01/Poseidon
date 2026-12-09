@@ -115,9 +115,10 @@ class LLMProvider:
             raise ValueError('Invalid credential environment reference')
         return safe
 
-    def get_agent_resolved_config(self, agent_id='poseidon'):
+    def get_agent_resolved_config(self, agent_id='poseidon', *, definition_preset: str | None = None):
         """Public configuration; resolved credentials stay inside the client boundary."""
-        return redact({k: v for k, v in self._resolve_runtime_config(agent_id).items() if k != 'api_key'})
+        config = self._resolve_runtime_config(agent_id, definition_preset=definition_preset)
+        return redact({k: v for k, v in config.items() if k != 'api_key'})
 
     def save_config(self) -> None:
         """Write current LLM configuration to disk."""
@@ -188,9 +189,9 @@ class LLMProvider:
             "has_api_key": bool(api_key),
         }
 
-    def get_client(self, agent_id: str = "poseidon") -> AsyncOpenAI:
+    def get_client(self, agent_id: str = "poseidon", *, definition_preset: str | None = None) -> AsyncOpenAI:
         """Get or initialize an AsyncOpenAI client configured from .env."""
-        conf = self._resolve_runtime_config(agent_id)
+        conf = self._resolve_runtime_config(agent_id, definition_preset=definition_preset)
         cache_key = hashlib.sha256(f"{conf['base_url']}::{conf['api_key']}".encode()).hexdigest()
 
         if cache_key not in self._clients:
@@ -238,13 +239,14 @@ class LLMProvider:
         self._clients.clear()
         return self.get_agent_resolved_config(aid)
 
-    async def check_availability(self, agent_id: str = "poseidon") -> dict[str, Any]:
+    async def check_availability(self, agent_id: str = "poseidon", *, definition_preset: str | None = None) -> dict[str, Any]:
         """Check whether the configured LLM endpoint is reachable."""
-        conf = self.get_agent_resolved_config(agent_id)
-        client = self.get_client(agent_id)
+        resolved = self._resolve_runtime_config(agent_id, definition_preset=definition_preset)
+        conf = redact({key: value for key, value in resolved.items() if key != "api_key"})
 
         try:
             import asyncio
+            client = self.get_client(agent_id, definition_preset=definition_preset)
             models = await asyncio.wait_for(client.models.list(), timeout=5.0)
             model_id = conf["model"]
             listed_ids = {model.id for model in models.data}

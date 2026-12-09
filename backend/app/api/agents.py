@@ -106,6 +106,19 @@ async def update_agent(agent_id: str, req: UpdateAgentRequest) -> dict[str, Any]
     if not updates:
         raise HTTPException(status_code=400, detail="No update fields provided.")
     try:
+        if updates.get("enabled") is True:
+            soul_store.load_all_agents(force_reload=True)
+            existing = soul_store.get_agent(agent_id)
+            if existing is None:
+                raise KeyError(f"Agent '{agent_id}' not found.")
+            if existing["revision"] != req.revision:
+                raise AgentConflictError(f"Agent '{agent_id}' has changed. Reload and retry the edit.")
+            if not existing["enabled"]:
+                preset = updates.get("model_preset", existing["model_preset"])
+                llm_provider.validate_definition_model(agent_id, preset)
+                health = await llm_provider.check_availability(agent_id, definition_preset=preset)
+                if not health["available"]:
+                    raise HTTPException(409, "The selected model is unavailable. Check the model settings and try enabling the draft again.")
         updated = soul_store.update_agent(agent_id, updates, revision=req.revision)
         return updated
     except AgentConflictError as exc:
