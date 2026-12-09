@@ -115,6 +115,10 @@ MIGRATIONS = ((1, MEMORY_SQL), (2, RUNTIME_SQL), (3, PERSONAL_DATA_SQL), (4, TEL
               (9, (
                   "CREATE TABLE brain_chunk_embeddings (chunk_id INTEGER PRIMARY KEY REFERENCES brain_chunks(id) ON DELETE CASCADE, model_id TEXT NOT NULL, dimension INTEGER NOT NULL, vector BLOB NOT NULL)",
                   "CREATE INDEX idx_brain_chunk_embeddings_model ON brain_chunk_embeddings(model_id)",
+              )),
+              (10, (
+                  "CREATE TABLE agent_assignments (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL, revision TEXT NOT NULL, thread_id TEXT NOT NULL, question TEXT NOT NULL, scope_json TEXT NOT NULL, result_json TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+                  "CREATE INDEX idx_agent_assignment_threads ON agent_assignments(owner_id,agent_id,thread_id,created_at)",
               )))
 
 

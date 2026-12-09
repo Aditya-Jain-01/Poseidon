@@ -63,14 +63,19 @@ def replace_source_chunks(conn, source_id: str, chunks: list[str], vectors: list
         )
 
 
-def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, embedder: LocalEmbedder) -> list[dict]:
+def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, embedder: LocalEmbedder,
+                    *, source_ids: list[str] | None = None) -> list[dict]:
     """Fuse local embedding similarity and FTS5 ranks over fresh passages."""
+    if source_ids == []:
+        return []
+    scope = "" if source_ids is None else f" AND s.id IN ({','.join('?' for _ in source_ids)})"
+    scoped_ids = source_ids or []
     with connection(db_path) as conn:
         indexed = conn.execute(
             "SELECT 1 FROM brain_chunk_embeddings e JOIN brain_chunks c ON c.id=e.chunk_id "
             "JOIN brain_sources s ON s.id=c.source_id "
-            "WHERE s.owner_id=? AND e.model_id=? AND e.dimension=? LIMIT 1",
-            (owner_id, embedder.model_id, embedder.dimension),
+            "WHERE s.owner_id=? AND e.model_id=? AND e.dimension=?" + scope + " LIMIT 1",
+            (owner_id, embedder.model_id, embedder.dimension, *scoped_ids),
         ).fetchone()
     if not indexed:
         return []
@@ -87,11 +92,11 @@ def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, em
     ))[:12]
     with connection(db_path) as conn:
         rows = conn.execute(
-            "SELECT c.id,c.chunk_index,c.content,s.path,s.content_hash,e.vector "
+            "SELECT c.id,c.chunk_index,c.content,s.id AS source_id,s.path,s.content_hash,e.vector "
             "FROM brain_chunks c JOIN brain_sources s ON s.id=c.source_id "
             "JOIN brain_chunk_embeddings e ON e.chunk_id=c.id "
-            "WHERE s.owner_id=? AND e.model_id=? AND e.dimension=?",
-            (owner_id, embedder.model_id, embedder.dimension),
+            "WHERE s.owner_id=? AND e.model_id=? AND e.dimension=?" + scope,
+            (owner_id, embedder.model_id, embedder.dimension, *scoped_ids),
         ).fetchall()
         lexical_ids = []
         if terms:
@@ -100,9 +105,9 @@ def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, em
                 "SELECT c.id FROM brain_chunks_fts "
                 "JOIN brain_chunks c ON c.id=brain_chunks_fts.rowid "
                 "JOIN brain_sources s ON s.id=c.source_id "
-                "WHERE brain_chunks_fts MATCH ? AND s.owner_id=? "
+                "WHERE brain_chunks_fts MATCH ? AND s.owner_id=?" + scope +
                 "ORDER BY bm25(brain_chunks_fts),c.id LIMIT 40",
-                (query, owner_id),
+                (query, owner_id, *scoped_ids),
             )]
     by_id = {row["id"]: row for row in rows}
     semantic = []
@@ -126,14 +131,19 @@ def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, em
         if seen_paths.get(row["path"], 0) >= 2:
             continue
         path = vault / row["path"]
-        if not path.is_file() or path.is_symlink():
+        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(vault.resolve()):
             continue
-        if hashlib.sha256(path.read_bytes()).hexdigest() != row["content_hash"]:
+        try:
+            source_bytes = path.read_bytes()
+        except FileNotFoundError:
             continue
-        first_line = path.read_text(encoding="utf-8-sig").splitlines()[0].strip()
+        if hashlib.sha256(source_bytes).hexdigest() != row["content_hash"]:
+            continue
+        first_line = next(iter(source_bytes.decode("utf-8-sig").splitlines()), "").strip()
         title = first_line.removeprefix("# ").strip() or path.stem.replace("-", " ").title()
         results.append({"chunk_id": row["id"], "chunk_index": row["chunk_index"],
-                        "path": row["path"], "title": title, "evidence": row["content"]})
+                        "path": row["path"], "title": title, "evidence": row["content"],
+                        "source_id": row["source_id"], "content_hash": row["content_hash"]})
         seen_paths[row["path"]] = seen_paths.get(row["path"], 0) + 1
         if len(results) >= MAX_EXCERPTS:
             break

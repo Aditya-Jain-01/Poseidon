@@ -7,12 +7,13 @@ from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.config import settings
 from app.agents.providers import llm_provider
 from app.brain.service import BrainService
 from app.api.chat import router as web_router
+from app.api.assignments import router as assignments_router
 from app.channels.telegram import router as telegram_router, poller as telegram_poller
 from app.api.memory import router as memory_router
 from app.api.agents import router as agents_router
@@ -38,6 +39,8 @@ async def lifespan(app: FastAPI):
         vector_schema = conn.execute("SELECT sql FROM sqlite_master WHERE name='vec_episodes'").fetchone()[0]
         if 'USING vec0' not in vector_schema:
             app.state.capabilities['vector_mode'] = 'python-cosine'
+        conn.execute("UPDATE agent_assignments SET status='interrupted' WHERE status='running'")
+        conn.commit()
     try:
         from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
     except ImportError:
@@ -95,6 +98,7 @@ app.include_router(web_router, dependencies=[Depends(resolve_actor)])
 app.include_router(telegram_router)
 app.include_router(memory_router, dependencies=[Depends(resolve_actor)])
 app.include_router(agents_router, dependencies=[Depends(resolve_actor)])
+app.include_router(assignments_router)
 app.include_router(brain_router)
 app.include_router(trajectory_router, dependencies=[Depends(resolve_actor)])
 
@@ -115,6 +119,10 @@ async def health():
 
 frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if frontend_dist.exists():
+    @app.get("/agent-tasks/{agent_id}", include_in_schema=False)
+    async def assignment_page(agent_id: str):
+        return FileResponse(frontend_dist / "index.html")
+
     app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
 
 

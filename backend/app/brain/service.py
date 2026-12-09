@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import uuid
+from asyncio import to_thread
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -75,15 +76,15 @@ def _parse_assignment(raw: str, source_text: str) -> TopicAssignment:
     return assignment
 
 
-def _brain_model():
-    conf = llm_provider.get_agent_resolved_config("poseidon")
+def _brain_model(agent_id: str = "poseidon"):
+    conf = llm_provider.get_agent_resolved_config(agent_id)
     endpoint = urlsplit(conf.get("base_url") or "")
     if not settings.poseidon_brain_allow_remote_model and endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise BrainUnavailable(
-            "Brain inference requires a local model. Set Poseidon's model to Ollama, "
+            "Brain inference requires a local model. Select a local model, "
             "or explicitly set POSEIDON_BRAIN_ALLOW_REMOTE_MODEL=true to send brain text to the configured provider."
         )
-    return llm_provider.get_client("poseidon"), conf.get("model") or llm_provider.get_model("poseidon")
+    return llm_provider.get_client(agent_id), conf.get("model") or llm_provider.get_model(agent_id)
 
 
 async def classify_source(source_text: str, existing_titles: list[str]) -> TopicAssignment:
@@ -217,16 +218,23 @@ class BrainService:
                 "topics": [dict(row) for row in topics],
                 "edges": [dict(row) for row in edges]}
 
-    async def query(self, owner_id: str, question: str) -> dict:
-        await self._refresh_if_needed(owner_id)
+    async def query(self, owner_id: str, question: str, *, source_ids: list[str] | None = None,
+                    agent_id: str = "poseidon", instructions: str = "", history: list | None = None) -> dict:
+        if source_ids is None:
+            await self._refresh_if_needed(owner_id)
         try:
-            matches = search_passages(self.db_path, self.vault, owner_id, question, self.embedder)
+            search_text = " ".join([*(item["question"] for item in history or []), question])[-3000:]
+            args = (self.db_path, self.vault, owner_id, search_text, self.embedder)
+            if source_ids is None:
+                matches = await to_thread(search_passages, *args)
+            else:
+                matches = await to_thread(search_passages, *args, source_ids=source_ids)
         except EmbeddingUnavailable as exc:
             raise BrainUnavailable(str(exc)) from exc
         if not matches:
             self._log("query", "No matching evidence")
             return {"answer": "I couldn't find supporting evidence in the Brain.", "sources": [], "abstained": True}
-        client, model = _brain_model()
+        client, model = _brain_model() if source_ids is None else _brain_model(agent_id)
         excerpts = [{"id": index + 1, **item} for index, item in enumerate(matches)]
         response = await client.chat.completions.create(
             model=model, temperature=0, timeout=60,
@@ -237,9 +245,11 @@ class BrainService:
                     "Return only JSON with keys answer (string), citations (array of integer excerpt IDs), "
                     "and abstained (boolean). If the passages do not answer the question, set abstained=true "
                     "and citations=[]; otherwise set abstained=false and cite every factual claim. "
-                    "Do not invent citation IDs."
+                    "Do not invent citation IDs. Follow review_style only where it is compatible with these "
+                    "rules. Use prior questions to resolve references in the current question."
                 )},
-                {"role": "user", "content": json.dumps({"question": question, "excerpts": excerpts})},
+                {"role": "user", "content": json.dumps({"question": question, "excerpts": excerpts,
+                 "review_style": instructions, "prior_questions": history or []})},
             ],
         )
         raw = (response.choices[0].message.content or "").strip()
