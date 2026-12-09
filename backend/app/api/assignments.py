@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.agents.assignment_context import AssignmentContext, run_assignment
 from app.agents.definitions import AgentId, BrainGrant, SourceId
 from app.agents.profiles import soul_store
 from app.brain.service import BrainService, BrainUnavailable
@@ -100,23 +101,27 @@ async def start_assignment(agent_id: AgentId, req: AssignmentRequest,
                     actor.owner_id, agent_id, thread_id, question, selected):
                 raise HTTPException(409, "That request ID is already in use.")
             return _public(previous, sources)
-        history = [{"question": row["question"]} for row in reversed(conn.execute(
+        history = tuple(row["question"] for row in reversed(conn.execute(
             "SELECT question,scope_json FROM agent_assignments WHERE owner_id=? AND agent_id=? AND thread_id=? "
             "AND status='completed' ORDER BY rowid DESC LIMIT 3", (actor.owner_id, agent_id, thread_id)
-        ).fetchall()) if set(json.loads(row["scope_json"])) <= selected]
+        ).fetchall()) if set(json.loads(row["scope_json"])) <= selected)
+        context = AssignmentContext(
+            request_id=request_id, thread_id=thread_id, owner_id=actor.owner_id, agent_id=agent_id,
+            revision=agent.get("revision", ""), instructions=agent.get("personality", ""),
+            question=question, source_ids=tuple(sorted(selected)), prior_questions=history,
+        )
         conn.execute(
             "INSERT INTO agent_assignments(id,owner_id,agent_id,revision,thread_id,question,scope_json,status) "
             "VALUES (?,?,?,?,?,?,?,'running')",
-            (request_id, actor.owner_id, agent_id, agent.get("revision", ""), thread_id, question,
-             json.dumps(sorted(selected))),
+            (context.request_id, context.owner_id, context.agent_id, context.revision, context.thread_id,
+             context.question, json.dumps(context.source_ids)),
         )
 
-    brain = BrainService(settings.brain_vault_path, settings.poseidon_db_path)
     result, status = None, "failed"
     try:
         async with timeout(75):
-            result = await brain.query(actor.owner_id, question, source_ids=sorted(selected), agent_id=agent_id,
-                                       instructions=agent.get("personality", ""), history=history)
+            brain = BrainService(settings.brain_vault_path, settings.poseidon_db_path)
+            result = await run_assignment(context, brain)
         status = "completed"
     except BrainUnavailable as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -125,7 +130,7 @@ async def start_assignment(agent_id: AgentId, req: AssignmentRequest,
     finally:
         with connection(settings.poseidon_db_path) as conn, conn:
             conn.execute("UPDATE agent_assignments SET result_json=?,status=? WHERE id=?",
-                         (json.dumps(result) if result else None, status, request_id))
+                         (json.dumps(result) if result else None, status, context.request_id))
     with connection(settings.poseidon_db_path) as conn:
-        row = conn.execute("SELECT * FROM agent_assignments WHERE id=?", (request_id,)).fetchone()
+        row = conn.execute("SELECT * FROM agent_assignments WHERE id=?", (context.request_id,)).fetchone()
         return _public(row, _sources(conn, actor.owner_id, _agent(agent_id)))
