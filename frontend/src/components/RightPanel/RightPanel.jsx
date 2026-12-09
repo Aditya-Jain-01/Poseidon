@@ -17,7 +17,7 @@ import './RightPanel.css';
 
 export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandlers }) {
   const { messages, isLoading, selectedTurn, overviewTab, setOverviewTab } = useChat();
-  const { isConnected, modelName } = useHealth();
+  const { isConnected, modelName, lastChecked } = useHealth();
 
   // Derive active tab from overviewTab to eliminate duplicated state and cascading renders
   const activeTab = overviewTab === 'topology'
@@ -92,7 +92,7 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
   if (isCollapsed) return null;
 
   return (
-    <aside className="right-panel" style={{ width: width ? `${width}px` : undefined }}>
+    <aside className="right-panel" aria-label="Inspector" style={{ width: width ? `${width}px` : undefined }}>
       {/* Resizable Drag Handle / Slider */}
       <div 
         className="right-panel-resize-handle" 
@@ -109,13 +109,8 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
 
       {/* Header */}
       <div className="right-panel-header">
-        <div className="right-header-title">
-          <h3>Inspector</h3>
-          <span className="panel-badge">{activeTab.toUpperCase()}</span>
-        </div>
-
         <div className="right-header-actions">
-          <button className="icon-action-btn" onClick={onToggleCollapse} title="Close Inspector">
+          <button className="icon-action-btn" onClick={onToggleCollapse} aria-label="Close inspector">
             <X size={15} />
           </button>
         </div>
@@ -125,6 +120,7 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
       <div className="inspector-tabs-bar">
         <button
           type="button"
+          aria-pressed={activeTab === 'turn'}
           className={`inspector-tab-item ${activeTab === 'turn' ? 'active' : ''}`}
           onClick={() => handleTabClick('turn')}
         >
@@ -133,6 +129,7 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
         </button>
         <button
           type="button"
+          aria-pressed={activeTab === 'topology'}
           className={`inspector-tab-item ${activeTab === 'topology' ? 'active' : ''}`}
           onClick={() => handleTabClick('topology')}
         >
@@ -141,6 +138,7 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
         </button>
         <button
           type="button"
+          aria-pressed={activeTab === 'telemetry'}
           className={`inspector-tab-item ${activeTab === 'telemetry' ? 'active' : ''}`}
           onClick={() => handleTabClick('telemetry')}
         >
@@ -155,6 +153,7 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
           <div className="turn-inspector-view animate-fade-in">
             {displayTurn ? (
               <div className="turn-inspector-body">
+                <h3 className="inspector-section-header">{selectedTurn ? 'Selected turn' : 'Latest turn'}</h3>
                 {/* Turn Header */}
                 <div className="turn-meta-card">
                   <div className="turn-meta-row">
@@ -236,7 +235,6 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
                       {trajectory.map((step, idx) => (
                         <div key={idx} className="inspector-trajectory-step">
                           <div className="step-header">
-                            <span className="step-num">#{idx + 1}</span>
                             <span className="step-type">{step.step_type}</span>
                             {step.risk_level && (
                               <span className={`step-risk risk-${step.risk_level}`}>{step.risk_level}</span>
@@ -285,6 +283,7 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
 
         {activeTab === 'telemetry' && (
           <div className="telemetry-tab-view animate-fade-in">
+            <h3 className="inspector-section-header">Connection</h3>
             <div className="telemetry-card">
               <div className="telemetry-item">
                 <span className="telemetry-label">LLM Service</span>
@@ -298,17 +297,17 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
               </div>
               <div className="telemetry-item">
                 <span className="telemetry-label">Active Model</span>
-                <span className="telemetry-value font-mono">{modelName || 'llama3.2'}</span>
+                <span className="telemetry-value font-mono">{isConnected && modelName ? modelName : 'Unavailable'}</span>
               </div>
               <div className="telemetry-item">
-                <span className="telemetry-label">Cognitive Memory</span>
-                <span className="telemetry-value">4 Tiers Active</span>
-              </div>
-              <div className="telemetry-item">
-                <span className="telemetry-label">Sandbox Engine</span>
-                <span className="telemetry-value">SandboxGuard In-Process</span>
+                <span className="telemetry-label">Last checked</span>
+                <span className="telemetry-value">{lastChecked ? lastChecked.toLocaleTimeString() : 'Pending'}</span>
               </div>
             </div>
+            {displayTurn && <div className="inspector-run-metrics">
+              <div><strong>{trajectory.length}</strong><span>Execution steps</span></div>
+              <div><strong>{topologyToolNames.length}</strong><span>Distinct tools</span></div>
+            </div>}
           </div>
         )}
       </div>

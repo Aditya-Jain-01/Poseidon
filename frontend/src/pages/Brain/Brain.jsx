@@ -129,6 +129,8 @@ export default function Brain() {
       </div>}
       {savedSource && <p className="brain-notice" role="status">Saved original note to <code>{savedSource}</code>.</p>}
 
+      <details className="brain-tools">
+        <summary>Brain tools</summary>
       <details className="brain-add-source">
         <summary><span><Plus size={17} /> Add a source</span><small>Paste a note or excerpt into your local vault</small></summary>
         <form className="brain-source-form" onSubmit={addSource}>
@@ -170,6 +172,7 @@ export default function Brain() {
         </div>
         <Suspense fallback={<p className="brain-graph-empty">Loading graph?</p>}><BrainGraph graph={graph} selectedId={selected?.id} onSelect={openNode} /></Suspense>
       </section>
+      </details>
 
       <div className="brain-body">
         <section className="brain-topics" aria-label="Brain topics">
@@ -178,6 +181,8 @@ export default function Brain() {
           {nodes.map((node) => <button
             key={node.id}
             className={`brain-topic ${selected?.id === node.id ? 'selected' : ''}`}
+            type="button"
+            aria-pressed={selected?.id === node.id}
             onClick={() => openNode(node.id)}
           >
             <span>{node.title}</span><small>{node.source_count} source{node.source_count === 1 ? '' : 's'}</small>

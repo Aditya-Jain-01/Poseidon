@@ -9,7 +9,7 @@ import {
   PanelLeftClose, 
   PanelLeft,
   MessageSquare,
-  Bot, BrainCircuit, Globe, MoreHorizontal, Settings, Moon, Sun,
+  Bot, BrainCircuit, Globe, Settings, Moon, Sun,
 } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import { useAgents } from '../../context/AgentContext';
@@ -40,7 +40,7 @@ function getSessionColor(index) {
   return AVATAR_COLORS[index % AVATAR_COLORS.length];
 }
 
-export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onModeChange, width, resizeHandlers }) {
+export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, width, resizeHandlers, connection, connected }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
@@ -53,23 +53,21 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
     renameSession
   } = useChat();
 
-  const { agents, activeAgentId, setActiveAgentId, healthStatus } = useAgents();
+  const { agents } = useAgents();
+
+  const openPage = (path, options) => {
+    navigate(path, options);
+    if (window.innerWidth <= 760 && !isCollapsed) onToggleCollapse();
+  };
 
   const handleCreateNewSession = () => {
     createNewSession();
-    onModeChange('chat');
-    navigate('/');
+    openPage('/');
   };
 
   const handleSelectSession = (sessionId) => {
     switchSession(sessionId);
-    if (sidebarMode !== 'chat') onModeChange('chat');
-    navigate('/');
-  };
-
-  const handleSelectAgent = (agentId) => {
-    setActiveAgentId(agentId);
-    navigate('/');
+    openPage('/');
   };
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -113,14 +111,14 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
     <aside className={`left-sidebar ${isCollapsed ? 'collapsed' : ''}`} style={{ width }}>
       {/* Header / Brand */}
       <div className="sidebar-header">
-        <button type="button" className="brand-wrapper" onClick={() => { onModeChange('chat'); navigate('/'); }} title="Go to Chat">
+        <button type="button" className="brand-wrapper" onClick={() => openPage('/')} title="Go to Chat">
           {!isCollapsed && (
-            <span className="brand-title">Poseidon</span>
+            <><img src="/favicon.svg" alt="" width="30" height="30" /><span className="brand-title">Poseidon</span></>
           )}
         </button>
 
         <div className="sidebar-header-actions">
-          {!isCollapsed && <button className="sidebar-toggle-btn" onClick={() => setIsSearchOpen(!isSearchOpen)} title="Search conversations" aria-label="Search conversations"><Search size={17} /></button>}
+          {!isCollapsed && <button className="sidebar-toggle-btn" onClick={() => { setIsSearchOpen(!isSearchOpen); setSearchQuery(''); }} title="Search conversations" aria-label="Search conversations" aria-expanded={isSearchOpen}><Search size={17} /></button>}
           <button
             className="sidebar-toggle-btn"
             onClick={onToggleCollapse}
@@ -137,19 +135,27 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
       </div>
       <nav className="sidebar-primary-nav" aria-label="Workspace navigation">
         {[
-          { label: 'Agents', icon: Bot, path: '/', mode: 'agents' },
-          { label: 'Brain', icon: BrainCircuit, path: '/brain', mode: 'chat' },
-          { label: 'Gateway', icon: Globe, path: '/gateway', mode: 'chat' },
-        ].map(({ label, icon: Icon, path, mode }) => <button key={label} title={label} className={location.pathname === path && sidebarMode === mode ? 'active' : ''} onClick={() => { onModeChange(mode); navigate(path); }}><Icon size={18} />{!isCollapsed && <span>{label}</span>}</button>)}
+          { label: 'Chat', icon: MessageSquare, path: '/' },
+          { label: 'Agents', icon: Bot, path: '/agents' },
+          { label: 'Brain', icon: BrainCircuit, path: '/brain' },
+          { label: 'Gateway', icon: Globe, path: '/gateway' },
+        ].map(({ label, icon: Icon, path }) => {
+          const active = location.pathname === path || (path === '/agents' && sidebarMode === 'agents');
+          return <button key={path} title={label} aria-current={active ? 'page' : undefined}
+            className={active ? 'active' : ''} onClick={() => openPage(path)}>
+            <Icon size={18} />{!isCollapsed && <span>{label}</span>}
+            {!isCollapsed && path === '/agents' && agents.length > 0 && <small>{agents.length}</small>}
+          </button>;
+        })}
       </nav>
       <div className="sidebar-body-scrollable">
-        {sidebarMode === 'chat' ? (
+        {(
           <>
             {!isCollapsed && (
               <>
                 {/* Search */}
                 <div className="session-section-header">
-                  <span className="section-title">Conversations</span>
+                  <span className="section-title">Recent conversations</span>
                 </div>
 
                 {isSearchOpen && (
@@ -158,6 +164,7 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
                     <input
                       type="text"
                       placeholder="Search conversations..."
+                      aria-label="Search conversations"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       autoFocus
@@ -170,7 +177,8 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
                   {filteredSessions.length === 0 ? (
                     <div className="empty-state">
                       <MessageSquare size={20} />
-                      <p>No conversations yet</p>
+                      <p>{searchQuery ? 'No matching conversations' : 'No conversations yet'}</p>
+                      {searchQuery && <button className="show-more-btn" onClick={() => setSearchQuery('')}>Clear search</button>}
                     </div>
                   ) : (
                     <>
@@ -183,7 +191,6 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
                           <div
                             key={session.id}
                             className={`session-item ${isActive ? 'active' : ''}`}
-                            onClick={() => handleSelectSession(session.id)}
                           >
                             <div className="session-avatar" style={{ backgroundColor: getSessionColor(index) }}>
                               {(session.title || 'N')[0].toUpperCase()}
@@ -205,9 +212,11 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
                               />
                             ) : (
                               <>
-                                <span className="session-title" title={session.title}>
+                                <button type="button" className="session-title" title={session.title}
+                                  aria-current={isActive && location.pathname === '/' ? 'page' : undefined}
+                                  onClick={() => handleSelectSession(session.id)}>
                                   {session.title || 'New Chat'}
-                                </span>
+                                </button>
                                 {timeStr && (
                                   <span className="session-time">{timeStr}</span>
                                 )}
@@ -216,15 +225,15 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
 
                             <div className="session-actions">
                               {isEditing ? (
-                                <button className="action-btn" onClick={(e) => handleSaveRename(session.id, e)}>
+                                <button className="action-btn" aria-label="Save conversation title" onClick={(e) => handleSaveRename(session.id, e)}>
                                   <Check size={12} />
                                 </button>
                               ) : (
                                 <>
-                                  <button className="action-btn" onClick={(e) => handleStartRename(session, e)}>
+                                  <button className="action-btn" aria-label={`Rename ${session.title || 'conversation'}`} onClick={(e) => handleStartRename(session, e)}>
                                     <Edit2 size={12} />
                                   </button>
-                                  <button className="action-btn delete" onClick={(e) => handleDelete(session.id, e)}>
+                                  <button className="action-btn delete" aria-label={`Delete ${session.title || 'conversation'}`} onClick={(e) => handleDelete(session.id, e)}>
                                     <Trash2 size={12} />
                                   </button>
                                 </>
@@ -257,76 +266,15 @@ export function LeftSidebar({ isCollapsed, onToggleCollapse, sidebarMode, onMode
               </>
             )}
           </>
-        ) : (
-          /* ─── Agent Mode ─── */
-          <>
-            {!isCollapsed && (
-              <>
-                <div className="session-section-header">
-                  <span className="section-title">Agents</span>
-                  <span className="section-count">{agents.length}</span>
-                </div>
-
-                <div className="agent-list">
-                  {agents.length === 0 ? (
-                    <div className="empty-state">
-                      <Bot size={24} />
-                      <p>No agents configured</p>
-                      <span className="empty-hint">Configure agents in Settings</span>
-                    </div>
-                  ) : (
-                    agents.map((agent, index) => {
-                      const isActive = agent.id === activeAgentId;
-                      const status = healthStatus[agent.id]?.status || 'offline';
-                      const color = agent.color || AVATAR_COLORS[index % AVATAR_COLORS.length];
-                      return (
-                        <div
-                          key={agent.id}
-                          className={`agent-item ${isActive ? 'active' : ''}`}
-                          onClick={() => handleSelectAgent(agent.id)}
-                        >
-                          <div className="agent-avatar" style={{ backgroundColor: color }}>
-                            {agent.avatar || agent.display_name?.[0]?.toUpperCase() || 'A'}
-                          </div>
-                          <div className="agent-info">
-                            <span className="agent-name">{agent.display_name || agent.id}</span>
-                            <span className="agent-role">{agent.role || 'Agent'}</span>
-                          </div>
-                          <span className={`agent-status-dot ${status}`} title={status} />
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </>
-            )}
-
-            {isCollapsed && agents.map((agent, index) => {
-              const isActive = agent.id === activeAgentId;
-              const color = agent.color || AVATAR_COLORS[index % AVATAR_COLORS.length];
-              return (
-                <div
-                  key={agent.id}
-                  className={`agent-item-collapsed ${isActive ? 'active' : ''}`}
-                  onClick={() => handleSelectAgent(agent.id)}
-                  title={agent.display_name || agent.id}
-                >
-                  <div className="agent-avatar" style={{ backgroundColor: color }}>
-                    {agent.avatar || agent.display_name?.[0]?.toUpperCase() || 'A'}
-                  </div>
-                </div>
-              );
-            })}
-          </>
         )}
       </div>
-      <details className="sidebar-more">
-        <summary title="More"><MoreHorizontal size={18} />{!isCollapsed && <span>More</span>}</summary>
-        <div className="sidebar-more-menu">
-          <button onClick={(event) => { event.currentTarget.closest('details').open = false; navigate('/settings'); }}><Settings size={17} />Settings</button>
-          <button onClick={toggleTheme}>{theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}{theme === 'dark' ? 'Light appearance' : 'Dark appearance'}</button>
+      <footer className="workspace-sidebar-footer">
+        <div>
+          <button type="button" title="Settings" onClick={() => openPage('/settings', { state: { fromWorkspace: true } })}><Settings size={17} />{!isCollapsed && 'Settings'}</button>
+          <button type="button" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Use light theme' : 'Use dark theme'} title={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}>{theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}</button>
         </div>
-      </details>
+        {!isCollapsed && <span className="workspace-connection" data-online={connected}>{connection}</span>}
+      </footer>
       {!isCollapsed && <div className="left-sidebar-resize-handle" role="separator" tabIndex={0} aria-label="Resize conversations sidebar" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={220} aria-valuemax={360} {...resizeHandlers} />}
 
     </aside>

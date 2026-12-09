@@ -67,8 +67,8 @@ export function MessageBubble({ message, sessionId }) {
   const agentId = (message.activeAgent || 'poseidon').toLowerCase();
   const agentInfo = agents?.find((a) => a.id === agentId) || {
     id: agentId,
-    display_name: 'Poseidon',
-    avatar: 'P',
+    display_name: agentId === 'poseidon' ? 'Poseidon' : agentId,
+    avatar: agentId.charAt(0).toUpperCase(),
     color: '#2dd4bf',
   };
 
@@ -110,7 +110,8 @@ export function MessageBubble({ message, sessionId }) {
       <div className="ai-message-content">
         {/* Header */}
         <div className="ai-message-header">
-          <span className="ai-agent-name">{agentInfo.display_name}</span>
+          <span className="reply-agent-avatar" aria-hidden="true">{agentInfo.avatar || agentId.charAt(0).toUpperCase()}</span>
+          <span className="ai-agent-name">{message.agentDisplayName || agentInfo.display_name}</span>
           <span className="ai-model-tag">{dynamicModel}</span>
           {message.runId && (
             <button
@@ -123,20 +124,6 @@ export function MessageBubble({ message, sessionId }) {
             </button>
           )}
         </div>
-
-        {/* Tool Execution Receipts */}
-        {executedTools.length > 0 && (
-          <div className="tool-receipts">
-            {executedTools.map((tool, idx) => (
-              <ExecutionReceipt
-                key={idx}
-                toolCall={{ name: tool.name, arguments: tool.arguments }}
-                toolResult={tool.result}
-                riskLevel={tool.risk}
-              />
-            ))}
-          </div>
-        )}
 
         {/* AI Message Bubble */}
         {message.content && (
@@ -159,6 +146,22 @@ export function MessageBubble({ message, sessionId }) {
               </Markdown>
             </div>
           </div>
+        )}
+
+        {executedTools.length > 0 && (
+          <details className="reply-tool-activity">
+            <summary>Activity <span>· {executedTools.length} {executedTools.length === 1 ? 'tool call' : 'tool calls'}</span></summary>
+            <div className="tool-receipts">
+              {executedTools.map((tool, idx) => (
+                <ExecutionReceipt
+                  key={idx}
+                  toolCall={{ name: tool.name, arguments: tool.arguments }}
+                  toolResult={tool.result}
+                  riskLevel={tool.risk}
+                />
+              ))}
+            </div>
+          </details>
         )}
 
         {/* Produced Files */}

@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { computeWorkspaceColumns } from './columns';
+import { computeWorkspaceColumns, INSPECTOR_WIDTH, MOBILE_BREAKPOINT, SIDEBAR_WIDTH } from './columns';
 
 export function useWorkspaceLayout(detailsOpen) {
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth <= 760);
-  const [sidebarPreferred, setSidebarPreferred] = useState(320);
-  const [detailsPreferred, setDetailsPreferred] = useState(380);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth <= MOBILE_BREAKPOINT);
+  const [sidebarPreferred, setSidebarPreferred] = useState(SIDEBAR_WIDTH);
+  const [detailsPreferred, setDetailsPreferred] = useState(INSPECTOR_WIDTH);
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef(null);
   const frameRef = useRef(0);
-  const previousMobileRef = useRef(window.innerWidth <= 760);
+  const previousMobileRef = useRef(window.innerWidth <= MOBILE_BREAKPOINT);
   const desktopCollapsedRef = useRef(false);
 
   useEffect(() => {
     const onResize = () => {
-      const nowMobile = window.innerWidth <= 760;
+      const nowMobile = window.innerWidth <= MOBILE_BREAKPOINT;
       if (nowMobile !== previousMobileRef.current) {
         if (nowMobile) {
           setSidebarCollapsed((wasCollapsed) => {

@@ -106,7 +106,7 @@
   top: 0;
   right: 0;
   height: 100dvh;
-  width: min(90vw, 380px) !important;
+  box-shadow: -16px 0 40px rgba(0, 0, 0, .18);
   z-index: 60;
 }
 .app-workspace-layout[data-details-overlay="true"] .right-panel-resize-handle { display: none; }
@@ -214,4 +214,47 @@
   .workspace-mobile-toggle { display: grid; position: absolute; left: 16px; top: 16px; color: var(--text-primary); }
   .workspace-topbar-inspector { display: block; }
   .app-workspace-layout .center-workspace { border-radius: 0; }
+}
+
+.app-workspace-layout .workspace-topbar {
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 clamp(16px, 3vw, 34px);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.workspace-location, .app-workspace-layout .workspace-topbar-inspector {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+}
+.workspace-location { color: var(--text-secondary); }
+.app-workspace-layout .center-workspace { grid-column: 2; grid-row: 1; }
+.workspace-location strong { color: var(--text-primary); font-weight: 600; }
+.app-workspace-layout .new-session-btn {
+  justify-content: flex-start;
+  gap: 10px;
+  padding-inline: 14px;
+  min-height: 42px;
+  background: var(--color-text-primary);
+  color: var(--color-canvas);
+  border-color: transparent;
+}
+.app-workspace-layout .new-session-btn:hover { background: var(--color-accent); color: var(--color-on-accent); }
+.app-workspace-layout .left-sidebar.collapsed .new-session-btn { justify-content: center; padding-inline: 0; }
+.sidebar-primary-nav button.active { color: var(--color-accent); font-weight: 600; }
+.app-workspace-layout .sidebar-primary-nav { border-bottom: 1px solid var(--border-subtle); }
+.sidebar-primary-nav button { width: 100%; }
+.app-workspace-layout .workspace-topbar-inspector {
+  position: static;
+  padding: 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+.workspace-topbar-inspector:hover, .workspace-topbar-inspector[aria-expanded="true"] {
+  background: var(--color-surface-2);
+}
+@media (max-width: 760px) {
+  .workspace-location { margin-left: 32px; }
 }

@@ -24,7 +24,7 @@ function createNewSessionObject(title = 'New Conversation') {
  * Persisted in localStorage.
  */
 export function ChatProvider({ children }) {
-  const { activeAgentId } = useAgents();
+  const { activeAgentId, agents } = useAgents();
   const [sessions, setSessions] = useLocalStorage('poseidon-chat-sessions', []);
   const [activeSessionId, setActiveSessionId] = useLocalStorage('poseidon-active-session-id', '');
 
@@ -186,6 +186,7 @@ export function ChatProvider({ children }) {
         runId: data.run_id,
         approvalRequest: data.approval_request || null,
         activeAgent: data.active_agent || 'poseidon',
+        agentDisplayName: agents?.find((agent) => agent.id === data.active_agent)?.display_name,
         memoryContext: data.memory_context || null,
         trajectory: data.trajectory || [],
         timestamp: new Date().toISOString(),
@@ -264,7 +265,7 @@ export function ChatProvider({ children }) {
       }
       setIsLoading(false);
     }
-  }, [isLoading, activeSessionId, sessions, activeAgentId, createNewSession, setSessions]);
+  }, [isLoading, activeSessionId, sessions, activeAgentId, agents, createNewSession, setSessions]);
 
   // Stop active generation
   const stopGeneration = useCallback(() => {
@@ -310,6 +311,7 @@ export function ChatProvider({ children }) {
           runId: data.run_id,
           approvalRequest: data.approval_request || null,
           activeAgent: data.active_agent || 'poseidon',
+          agentDisplayName: agents?.find((agent) => agent.id === data.active_agent)?.display_name,
           memoryContext: data.memory_context || null,
           trajectory: data.trajectory || [],
           timestamp: new Date().toISOString(),
@@ -342,7 +344,7 @@ export function ChatProvider({ children }) {
         setError(err.message || 'Failed to submit approval decision');
       }
     },
-    [activeSessionId, sessions, setSessions]
+    [activeSessionId, sessions, agents, setSessions]
   );
 
   const inspectTurn = useCallback((msg) => {

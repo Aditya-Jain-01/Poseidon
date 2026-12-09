@@ -16,12 +16,20 @@ describe('AgentView', () => {
       agents: [{ id: 'poseidon', display_name: 'Poseidon', role: 'Assistant', tools: [], is_prebuilt: true }],
       activeAgent: { id: 'poseidon', display_name: 'Poseidon', role: 'Assistant', tools: [], is_prebuilt: true },
       setActiveAgentId: vi.fn(), healthStatus: {}, llmSettings: {}, checkAgentHealth: vi.fn(),
-      testAllConnections: vi.fn(), createAgent, updateAgent: vi.fn(), canCreateCustom: true,
+      testAllConnections: vi.fn(), createAgent, updateAgent: vi.fn(),
       isLoading: false, error: null,
     };
     render(<AgentContext.Provider value={context}><AgentView /></AgentContext.Provider>);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create agent' }));
+    expect(screen.queryByRole('button', { name: 'Edit profile' })).not.toBeInTheDocument();
+    const profile = screen.getByRole('button', { name: 'Details for Poseidon' });
+    fireEvent.click(profile);
+    expect(screen.getByRole('button', { name: 'Edit profile' })).toBeVisible();
+    fireEvent.click(profile);
+    expect(screen.queryByRole('button', { name: 'Edit profile' })).not.toBeInTheDocument();
+    context.setActiveAgentId.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }));
     await screen.findByText('Read local calendar');
     expect(screen.getByRole('checkbox', { name: /Slack/ })).toBeDisabled();
     fireEvent.change(screen.getByPlaceholderText('Study Coach'), { target: { value: 'Study Coach' } });

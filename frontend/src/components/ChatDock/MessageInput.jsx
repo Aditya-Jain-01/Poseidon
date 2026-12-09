@@ -2,8 +2,12 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   ArrowUp, 
+  Activity,
+  TextQuote,
+  Compass,
+  PencilLine,
   ChevronDown,
-  Plus, 
+  Slash,
   Terminal, 
   Brain, 
   Trash2, 
@@ -14,6 +18,7 @@ import {
 import { useChat } from '../../context/ChatContext';
 import './MessageInput.css';
 import { useHealth } from '../../context/HealthContext';
+import { useAgents } from '../../context/AgentContext';
 
 const SLASH_COMMANDS = [
   { cmd: '/memory', label: 'Inspect Memory', desc: 'View semantic facts and episodic state', icon: Brain },
@@ -23,12 +28,22 @@ const SLASH_COMMANDS = [
   { cmd: '/model', label: 'Switch Model', desc: 'Configure models in Settings', icon: Terminal },
 ];
 
+const STARTERS = [
+  { label: 'Summarize notes', description: 'Pull out the main themes and next steps.', icon: TextQuote, draft: 'Summarize the main themes and next steps from these notes:\n\n' },
+  { label: 'Draft a release note', description: 'Turn a list of changes into an update.', icon: PencilLine, draft: 'Draft a release note for these changes:\n\n' },
+  { label: 'Check gateway health', description: 'See the backend status and active model.', icon: Activity, path: '/gateway' },
+  { label: 'Plan a research sweep', description: 'Turn a question into a research plan.', icon: Compass, draft: 'Help me plan a research sweep for this question: ' },
+];
+
 /**
  * Floating Pill Input Bar
  */
 export function MessageInput({ onSend, onStop, disabled = false, isHero = false }) {
   const navigate = useNavigate();
   const { modelName } = useHealth();
+  const { agents, activeAgentId, setActiveAgentId } = useAgents();
+  const availableAgents = agents.filter((agent) => agent.enabled !== false);
+  const recipient = availableAgents.find((agent) => agent.id === activeAgentId);
   const { clearChat, openOverview, setError } = useChat();
 
   const [value, setValue] = useState('');
@@ -182,6 +197,29 @@ export function MessageInput({ onSend, onStop, disabled = false, isHero = false 
   };
 
   return (
+    <>
+    {isHero && <div className="chat-welcome-scroll">
+      <div className="chat-welcome-layout">
+        <div className="chat-welcome">
+          <div className="chat-welcome-mark"><img src="/favicon.svg" width="35" height="35" alt="" /></div>
+          <h1>What would you like to work on?</h1>
+          <p>Ask Poseidon a question or choose a prompt to get started.</p>
+        </div>
+        <div className="composer-starters" aria-label="Conversation starters" role="group">
+      {STARTERS.map(({ label, description, icon: Icon, draft, path }) => (
+        <button key={label} type="button" disabled={!path && (disabled || Boolean(value.trim()))}
+          onClick={() => {
+            if (path) navigate(path);
+            else { setValue(draft); textareaRef.current?.focus(); }
+          }}>
+          <Icon size={17} aria-hidden="true" />
+          <strong>{label}</strong>
+          <span>{description}</span>
+        </button>
+      ))}
+        </div>
+      </div>
+    </div>}
     <div className={`input-container ${isHero ? 'is-hero' : ''}`}>
       {/* Slash Command Overlay */}
       {isSlashMode && matchingCommands.length > 0 && (
@@ -223,9 +261,10 @@ export function MessageInput({ onSend, onStop, disabled = false, isHero = false 
           className="input-plus-btn"
           title="Show available commands"
           aria-label="Show available commands"
-          onClick={() => { setValue('/'); textareaRef.current?.focus(); }}
+          disabled={disabled || (Boolean(value.trim()) && !isSlashMode)}
+          onClick={() => { setValue('/'); setSlashIndex(0); textareaRef.current?.focus(); }}
         >
-          <Plus size={18} />
+          <Slash size={14} /><span>Commands</span>
         </button>
 
         <textarea
@@ -237,7 +276,7 @@ export function MessageInput({ onSend, onStop, disabled = false, isHero = false 
           }}
           onKeyDown={handleKeyDown}
           onCompositionEnd={handleCompositionEnd}
-          placeholder="Ask Poseidon anything, or use / for commands"
+          placeholder={`Ask ${recipient?.display_name || 'Poseidon'}, or type / for commands`}
           disabled={disabled}
           rows={1}
           aria-label="Message input"
@@ -248,6 +287,16 @@ export function MessageInput({ onSend, onStop, disabled = false, isHero = false 
           aria-activedescendant={isSlashMode && matchingCommands.length > 0 ? `slash-command-${Math.min(slashIndex, matchingCommands.length - 1)}` : undefined}
         />
 
+        <div className="composer-recipient">
+          {availableAgents.length > 0 && <label>
+            <span>To</span>
+            <select aria-label="Chat agent" value={activeAgentId || ''} disabled={disabled}
+              onChange={(event) => setActiveAgentId(event.target.value)}>
+              {!recipient && <option value={activeAgentId || ''} disabled>{activeAgentId || 'Select agent'}</option>}
+              {availableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.display_name || agent.id}</option>)}
+            </select>
+          </label>}
+        </div>
         <button
           type="button"
           className="input-model-btn"
@@ -270,6 +319,8 @@ export function MessageInput({ onSend, onStop, disabled = false, isHero = false 
         </button>
       </div>
     </div>
+    {isHero && <p className="chat-start-note">Poseidon can make mistakes. Verify important information.</p>}
+    </>
   );
 }
 

@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { ArrowDown, Download, PanelRight, PanelRightClose } from 'lucide-react';
+import { ArrowDown, Download } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import MessageBubble from './MessageBubble';
 import MessageInput from './MessageInput';
@@ -17,8 +17,6 @@ export function ChatDock() {
     sendMessage,
     stopGeneration,
     activeSessionId,
-    isOverviewOpen,
-    toggleOverview,
   } = useChat();
 
   const [activeView, setActiveView] = useState('chat'); // 'chat' | 'trajectory'
@@ -84,14 +82,6 @@ export function ChatDock() {
             >
               <Download size={16} />
             </button>
-            <button
-              type="button"
-              className={`top-bar-icon-btn ${isOverviewOpen ? 'active' : ''}`}
-              onClick={toggleOverview}
-              title={isOverviewOpen ? 'Hide inspector' : 'Show inspector'}
-            >
-              {isOverviewOpen ? <PanelRightClose size={16} /> : <PanelRight size={16} />}
-            </button>
           </div>
         </div>
       )}
@@ -103,13 +93,7 @@ export function ChatDock() {
         </div>
       ) : isEmpty ? (
         /* Focused chat start screen */
-        <div className="chat-start">
-          <h1>What’s on your mind today?</h1>
-          <div className="chat-start-input">
-            <MessageInput onSend={sendMessage} onStop={stopGeneration} disabled={isLoading} isHero={true} />
-          </div>
-          <p className="chat-start-note">Poseidon can make mistakes. Verify important information.</p>
-        </div>
+        <MessageInput onSend={sendMessage} onStop={stopGeneration} disabled={isLoading} isHero />
       ) : (
         /* Active Chat Message Stream */
         <>
