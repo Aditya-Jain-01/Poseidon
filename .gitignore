@@ -43,6 +43,9 @@ README_STUDY.md
 pytest.ini
 skills-lock.json
 docs
+!/docs/
+/docs/*
+!/docs/team-spec.md
 openspec
 superpowers
 
@@ -65,3 +68,5 @@ memory-store/brain/
 backend/evals/*report*.json
 backend/evals/*observed*.jsonl
 /eval-test-tmp/
+
+/docs
