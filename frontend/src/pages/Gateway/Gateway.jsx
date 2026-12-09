@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useMemo, useCallback, useContext } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Card from '../../components/common/Card';
 import TabBar from '../../components/common/TabBar';
 import { useChat } from '../../context/ChatContext';
 import { useHealth } from '../../context/HealthContext';
-import { AgentContext } from '../../context/AgentContext';
 import { fetchGatewayEvents } from '../../api/audit';
 import { 
   Radio, 
@@ -14,6 +13,7 @@ import {
   Check, 
   ArrowLeft, 
   MessageSquare,
+  Activity,
   RefreshCw,
   Search
 } from 'lucide-react';
@@ -22,9 +22,7 @@ import './Gateway.css';
 export function Gateway() {
   const navigate = useNavigate();
   const { inspectTurn } = useChat();
-  const { isConnected, telegramPolling, modelName, isLoading: checkingHealth } = useHealth();
-  const agentConfig = useContext(AgentContext);
-  const modelRoutes = Object.values(agentConfig?.llmSettings?.agents ?? {}).filter((route) => route.model);
+  const { isConnected, telegramPolling } = useHealth();
   
   const [activeTab, setActiveTab] = useState('all');
   const [backendEvents, setBackendEvents] = useState([]);
@@ -142,8 +140,8 @@ export function Gateway() {
       {/* Top Header */}
       <div className="page-header">
         <div className="page-header-info">
-          <h1 className="page-title">Gateway</h1>
-          <p className="page-subtitle">Connection, active model, and channel activity.</p>
+          <h1 className="page-title">Gateway &amp; API Ledger</h1>
+          <p className="page-subtitle">Durable cross-channel event telemetry backed by SQLite</p>
         </div>
 
         <div className="page-header-actions">
@@ -167,21 +165,6 @@ export function Gateway() {
         </div>
       </div>
 
-      <section className="gateway-connection-card" aria-label="Gateway connection">
-        <span className="workspace-connection" data-online={isConnected}>{checkingHealth ? 'Checking connection' : isConnected ? 'Online' : 'Offline'}</span>
-        <button type="button" className="gateway-action-btn secondary" onClick={() => navigate('/settings?tab=models', { state: { fromWorkspace: true } })}>Model settings</button>
-      </section>
-      <section className="gateway-model-card" aria-label="Model routes">
-        <h2>Model routes <small>{modelRoutes.length > 0 ? `${modelRoutes.length} configured` : ''}</small></h2>
-        {modelRoutes.length > 0 ? <ul className="gateway-routes">
-          {modelRoutes.map((route) => (
-            <li key={route.agent_id}>
-              <div><code>{route.model}</code><span>{route.display_name || route.agent_id}</span></div>
-              <span>{agentConfig.healthStatus?.[route.agent_id]?.status?.replaceAll('_', ' ') || 'Not checked'}</span>
-            </li>
-          ))}
-        </ul> : <p>{isConnected && modelName ? <code>{modelName}</code> : 'No model routes reported by the backend.'}</p>}
-      </section>
       <section className="gateway-overview" aria-label="Gateway summary">
         <article className="gateway-summary-item">
           <div className="gateway-summary-icon"><MessageSquare size={16} /></div>
@@ -199,6 +182,13 @@ export function Gateway() {
           </div>
         </article>
 
+        <article className="gateway-summary-item">
+          <div className="gateway-summary-icon"><Activity size={16} /></div>
+          <div>
+            <span className="gateway-summary-label">Storage Integrity</span>
+            <span className="gateway-summary-value">SQLite Durable</span>
+          </div>
+        </article>
       </section>
 
       {/* Main Ledger Card */}

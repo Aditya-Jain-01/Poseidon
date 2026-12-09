@@ -1,8 +1,4 @@
 .agent-view { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--color-canvas); color: var(--color-text-primary); }
-.assignment-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-card-entry { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.agent-card-entry > .agent-card { flex: 1; }
-.agent-card-entry > .agent-button-secondary { align-self: flex-start; }
 .agent-view-content { width: min(100%, 1180px); margin: 0 auto; padding: 52px clamp(24px, 5vw, 72px) 90px; }
 .agent-kicker { display: block; color: var(--color-text-tertiary); font-size: 10px; font-weight: 700; letter-spacing: .13em; }
 .agent-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 52px; }

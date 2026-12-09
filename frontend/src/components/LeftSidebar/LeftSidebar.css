@@ -299,7 +299,6 @@
 }
 
 .session-title {
-  text-align: left;
   flex: 1;
   font-size: 13px;
   font-weight: 400;
@@ -341,24 +340,8 @@
   flex-shrink: 0;
 }
 
-.session-item:hover .session-actions,
-.session-item:focus-within .session-actions {
+.session-item:hover .session-actions {
   opacity: 1;
-}
-
-.session-title::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-}
-
-.session-actions {
-  position: relative;
-}
-
-@media (hover: none) {
-  .session-actions { opacity: 1; }
 }
 
 .action-btn {
