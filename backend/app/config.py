@@ -10,6 +10,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
+    poseidon_team_enabled: bool = False
     openrouter_api_key: str = Field(default="", description="OpenRouter API key")
     nvidia_api_key: str = Field(default="", description="NVIDIA NIM API key")
     kraken_api_key: str = Field(default="", description="Kraken / OpenAI subscription API key")

@@ -15,6 +15,9 @@
 - `calendar_read`
 - `notes_reminders_read`
 - `skill_manage_read`
+- `search_brain` (requires a Brain grant, narrowed by task selection when supplied)
+- `search_facts` (requires a fact grant)
+- `search_episodes` (requires an episode grant)
 
 ### Guarded auto-run
 

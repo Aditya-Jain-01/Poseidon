@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 Channel = Literal['web', 'telegram', 'slack', 'whatsapp', 'cli']
-RESERVED_ARGUMENTS = {'owner_id', 'user_id', 'approved', '_operator_approved', 'is_tainted', 'taint_sources', 'role', 'roles', 'permission_override', 'actor', 'conversation_key', 'run_id', 'agent_id'}
+RESERVED_ARGUMENTS = {'owner_id', 'user_id', 'approved', '_operator_approved', 'is_tainted', 'taint_sources', 'role', 'roles', 'permission_override', 'actor', 'conversation_key', 'run_id', 'agent_id', 'execution_context'}
 
 
 class DomainModel(BaseModel):
@@ -111,6 +111,8 @@ class ToolExecutionContext(DomainModel):
     agent_id: Identifier
     is_tainted: bool = False
     taint_sources: list[str] = Field(default_factory=list)
+    knowledge_grants: dict[str, Any] = Field(default_factory=dict)
+    brain_source_ids: list[str] | None = None
 
 
 class PolicyDecision(DomainModel):

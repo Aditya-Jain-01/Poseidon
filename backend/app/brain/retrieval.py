@@ -7,7 +7,7 @@ import re
 import struct
 from pathlib import Path
 
-from app.embeddings import LocalEmbedder
+from app.embeddings import EmbeddingUnavailable, LocalEmbedder
 from app.storage.connection import connection
 
 CHUNK_CHARS = 700
@@ -63,8 +63,19 @@ def replace_source_chunks(conn, source_id: str, chunks: list[str], vectors: list
         )
 
 
+def read_current_source(vault: Path, relative_path: str, content_hash: str) -> bytes | None:
+    path = vault / relative_path
+    if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(vault.resolve()):
+        return None
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    return content if hashlib.sha256(content).hexdigest() == content_hash else None
+
+
 def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, embedder: LocalEmbedder,
-                    *, source_ids: list[str] | None = None) -> list[dict]:
+                    *, source_ids: list[str] | None = None, require_index: bool = False) -> list[dict]:
     """Fuse local embedding similarity and FTS5 ranks over fresh passages."""
     if source_ids == []:
         return []
@@ -78,6 +89,8 @@ def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, em
             (owner_id, embedder.model_id, embedder.dimension, *scoped_ids),
         ).fetchone()
     if not indexed:
+        if require_index:
+            raise EmbeddingUnavailable("No compatible embeddings for the authorized sources.")
         return []
     question_vector = embedder.encode([question])[0]
     if len(question_vector) != embedder.dimension:
@@ -130,17 +143,11 @@ def search_passages(db_path: Path, vault: Path, owner_id: str, question: str, em
         row = by_id[chunk_id]
         if seen_paths.get(row["path"], 0) >= 2:
             continue
-        path = vault / row["path"]
-        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(vault.resolve()):
-            continue
-        try:
-            source_bytes = path.read_bytes()
-        except FileNotFoundError:
-            continue
-        if hashlib.sha256(source_bytes).hexdigest() != row["content_hash"]:
+        source_bytes = read_current_source(vault, row["path"], row["content_hash"])
+        if source_bytes is None:
             continue
         first_line = next(iter(source_bytes.decode("utf-8-sig").splitlines()), "").strip()
-        title = first_line.removeprefix("# ").strip() or path.stem.replace("-", " ").title()
+        title = first_line.removeprefix("# ").strip() or Path(row["path"]).stem.replace("-", " ").title()
         results.append({"chunk_id": row["id"], "chunk_index": row["chunk_index"],
                         "path": row["path"], "title": title, "evidence": row["content"],
                         "source_id": row["source_id"], "content_hash": row["content_hash"]})

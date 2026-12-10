@@ -119,6 +119,15 @@ MIGRATIONS = ((1, MEMORY_SQL), (2, RUNTIME_SQL), (3, PERSONAL_DATA_SQL), (4, TEL
               (10, (
                   "CREATE TABLE agent_assignments (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL, revision TEXT NOT NULL, thread_id TEXT NOT NULL, question TEXT NOT NULL, scope_json TEXT NOT NULL, result_json TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
                   "CREATE INDEX idx_agent_assignment_threads ON agent_assignments(owner_id,agent_id,thread_id,created_at)",
+              )),
+              (11, (
+                  "CREATE TABLE team_runs (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, request_id TEXT NOT NULL, thread_id TEXT NOT NULL, input_hash TEXT NOT NULL, event_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', deadline REAL NOT NULL, model_calls INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0, result_json TEXT, UNIQUE(owner_id,request_id))",
+                  "CREATE TABLE team_tasks (id TEXT PRIMARY KEY, root_id TEXT NOT NULL REFERENCES team_runs(id), parent_run_id TEXT NOT NULL REFERENCES team_runs(id), call_id TEXT NOT NULL, checkpoint_id TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, request_json TEXT NOT NULL, agent_id TEXT NOT NULL, scope_json TEXT NOT NULL, dependencies_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'queued', lease_token TEXT, lease_until REAL, model_calls INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0, result_json TEXT, UNIQUE(parent_run_id,call_id))",
+                  "CREATE UNIQUE INDEX idx_team_one_active_child ON team_tasks(root_id) WHERE status='running'",
+                  "CREATE INDEX idx_team_active_agent ON team_tasks(agent_id,status)",
+              )),
+              (12, (
+                  "ALTER TABLE team_runs ADD COLUMN source_ids_json TEXT",
               )))
 
 

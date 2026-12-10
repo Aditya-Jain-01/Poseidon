@@ -19,6 +19,7 @@ class ExecutionScope(TypedDict):
     model_preset: str | None
     tool_ids: list[str]
     knowledge_grants: dict
+    brain_source_ids: NotRequired[list[str]]
 
 
 class AgentState(TypedDict):

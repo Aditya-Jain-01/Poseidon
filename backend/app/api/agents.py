@@ -137,6 +137,8 @@ async def delete_agent(agent_id: str) -> dict[str, str]:
     try:
         soul_store.delete_agent(agent_id)
         return {"status": "deleted", "agent_id": agent_id}
+    except AgentConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:

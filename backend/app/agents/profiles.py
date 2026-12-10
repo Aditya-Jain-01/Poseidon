@@ -226,6 +226,10 @@ class SoulStore:
                 raise KeyError(f"Agent '{agent_id}' not found.")
             if existing["is_prebuilt"]:
                 raise ValueError(f"Cannot delete prebuilt agent '{agent_id}'. You may edit it instead.")
+            from app.orchestration.store import agent_has_active_tasks
+
+            if agent_has_active_tasks(Path(settings.poseidon_db_path), existing["id"]):
+                raise AgentConflictError("An active task references this agent. Disable it instead.")
             Path(existing["file_path"]).unlink()
             del self._cache[existing["id"]]
             return True

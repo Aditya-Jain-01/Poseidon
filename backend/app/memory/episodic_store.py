@@ -2,29 +2,17 @@
 
 - Persistent episodic store on disk (`memory-store/state.db`).
 - SQLite table for chronological dated events and chat history.
-- sqlite-vec virtual table for vector similarity (KNN) retrieval.
+- Owner-scoped similarity ranking over stored vectors.
 - SQL recency retrieval + Vector RAG relevance retrieval blended into Working Memory.
 - Consolidation counting support ("only after N new chats").
 """
 
 import json
-import sqlite3
+import struct
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Generator
-
-try:
-    import sqlite_vec
-    HAS_SQLITE_VEC = True
-except ImportError:
-    sqlite_vec = None
-    HAS_SQLITE_VEC = False
-
-try:
-    import numpy as np
-except ImportError:
-    np = None
 
 from app.config import settings
 from app.storage.connection import connection
@@ -186,141 +174,41 @@ class EpisodicStore:
         query: str,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        """KNN vector search over episodic events.
-
-        Primary path uses sqlite-vec's MATCH operator for native KNN.
-        Falls back to brute-force cosine similarity in Python if sqlite-vec
-        isn't available or the virtual table schema doesn't match.
-        """
+        """Rank only this owner's episodes, for native and fallback vector storage."""
         if not query.strip():
             return []
 
         query_vector = self._embed.embed_text(query)
-        vec_json = json.dumps(query_vector)
-
-        # Correctness takes precedence over an unfilterable sqlite-vec KNN
-        # query. Rank only this owner's candidates; global-KNN-then-filter can
-        # omit an owner's best match when another owner has many distractors.
-        with self._get_connection() as conn:
-            try:
-                candidates = conn.execute(
-                    "SELECT e.id,e.user_id,e.channel,e.run_id,e.role,e.content,e.created_at,e.metadata,e.consolidated,v.embedding "
-                    "FROM episodic_events e JOIN vec_episodes v ON e.id=v.rowid WHERE e.user_id=?", (user_id,)
-                ).fetchall()
-                q_norm = sum(float(x) * float(x) for x in query_vector) ** 0.5
-                scored = []
-                for row in candidates:
-                    raw = row['embedding']
-                    vector = json.loads(raw) if isinstance(raw, str) else None
-                    if not vector or not q_norm:
-                        continue
-                    norm = sum(float(x) * float(x) for x in vector) ** 0.5
-                    if not norm:
-                        continue
-                    score = sum(float(a) * float(b) for a, b in zip(query_vector, vector)) / (q_norm * norm)
-                    item = dict(row); item.pop('embedding', None); item['_vec_distance'] = 1.0 - score
-                    scored.append((item['_vec_distance'], item))
-                if scored:
-                    return [item for _, item in sorted(scored, key=lambda pair: (pair[0], pair[1]['id']))[:limit]]
-            except (sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
-                # sqlite-vec may expose its native column as a non-JSON blob;
-                # retain the compatibility path below in that case.
-                pass
-
-        # Over-fetch because vec0 can't filter by user_id in the KNN query
-        fetch_limit = limit * 4
-
-        sql = """
-            SELECT v.rowid AS event_id, v.distance
-            FROM vec_episodes v
-            WHERE v.embedding MATCH ?
-              AND k = ?
-            ORDER BY v.distance
-        """
+        dimension = len(query_vector)
+        query_norm = sum(value * value for value in query_vector) ** 0.5
+        if not query_norm:
+            return []
 
         with self._get_connection() as conn:
-            cursor = conn.cursor()
+            rows = conn.execute(
+                "SELECT e.*, v.embedding FROM episodic_events e "
+                "JOIN vec_episodes v ON v.rowid=e.id WHERE e.user_id=?",
+                (user_id,),
+            ).fetchall()
+
+        scored = []
+        for row in rows:
+            raw = row["embedding"]
             try:
-                cursor.execute(sql, (vec_json, fetch_limit))
-                vec_rows = cursor.fetchall()
-                if not vec_rows:
-                    return []
-                results: list[dict[str, Any]] = []
-                for vr in vec_rows:
-                    if len(results) >= limit:
-                        break
-                    ev_cursor = conn.cursor()
-                    ev_cursor.execute(
-                        "SELECT id, user_id, channel, run_id, role, content, created_at, metadata, consolidated "
-                        "FROM episodic_events WHERE id = ? AND user_id = ?",
-                        (vr["event_id"], user_id),
-                    )
-                    row = ev_cursor.fetchone()
-                    if row:
-                        event_dict = dict(row)
-                        event_dict["_vec_distance"] = vr["distance"]
-                        results.append(event_dict)
-                return results
-            except sqlite3.OperationalError:
-                try:
-                    cursor.execute("""
-                        SELECT e.id, e.user_id, e.channel, e.run_id, e.role, e.content, e.created_at, e.metadata, e.consolidated, v.embedding
-                        FROM episodic_events e
-                        JOIN vec_episodes v ON e.id = v.rowid
-                        WHERE e.user_id = ?
-                    """, (user_id,))
-                    all_rows = cursor.fetchall()
-                    if not all_rows:
-                        return []
-                    
-                    if np is not None:
-                        q_arr = np.array(query_vector, dtype=float)
-                        q_norm = np.linalg.norm(q_arr)
-                        if q_norm == 0:
-                            return []
-
-                        scored = []
-                        for r in all_rows:
-                            r_dict = dict(r)
-                            emb_raw = r_dict.pop("embedding", None)
-                            if emb_raw:
-                                try:
-                                    emb_list = json.loads(emb_raw) if isinstance(emb_raw, str) else emb_raw
-                                    v_arr = np.array(emb_list, dtype=float)
-                                    v_norm = np.linalg.norm(v_arr)
-                                    if v_norm > 0:
-                                        sim = np.dot(q_arr, v_arr) / (q_norm * v_norm)
-                                        dist = 1.0 - float(sim)
-                                        r_dict["_vec_distance"] = dist
-                                        scored.append((dist, r_dict))
-                                except Exception:
-                                    pass
-                    else:
-                        q_norm = sum(x * x for x in query_vector) ** 0.5
-                        if q_norm == 0:
-                            return []
-
-                        scored = []
-                        for r in all_rows:
-                            r_dict = dict(r)
-                            emb_raw = r_dict.pop("embedding", None)
-                            if emb_raw:
-                                try:
-                                    emb_list = json.loads(emb_raw) if isinstance(emb_raw, str) else emb_raw
-                                    v_norm = sum(x * x for x in emb_list) ** 0.5
-                                    if v_norm > 0:
-                                        dot = sum(a * b for a, b in zip(query_vector, emb_list))
-                                        sim = dot / (q_norm * v_norm)
-                                        dist = 1.0 - float(sim)
-                                        r_dict["_vec_distance"] = dist
-                                        scored.append((dist, r_dict))
-                                except Exception:
-                                    pass
-
-                    scored.sort(key=lambda x: x[0])
-                    return [item[1] for item in scored[:limit]]
-                except Exception:
-                    return []
+                vector = json.loads(raw) if isinstance(raw, str) else struct.unpack(f"<{dimension}f", raw)
+                if len(vector) != dimension:
+                    continue
+                norm = sum(value * value for value in vector) ** 0.5
+                if not norm:
+                    continue
+                distance = 1.0 - sum(a * b for a, b in zip(query_vector, vector)) / (query_norm * norm)
+            except (TypeError, ValueError, struct.error):
+                continue
+            item = dict(row)
+            item.pop("embedding")
+            item["_vec_distance"] = distance
+            scored.append(item)
+        return sorted(scored, key=lambda item: (item["_vec_distance"], item["id"]))[:limit]
 
     def retrieve(
         self,

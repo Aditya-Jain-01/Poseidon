@@ -26,6 +26,7 @@ from app.startup_checks import check_runtime
 from app.security.identity import resolve_actor, validate_network_config
 from app.runtime.runner import HarnessRuntime, HarnessServices, set_runtime
 from app.runtime.approval_store import ApprovalStore
+from app.orchestration.supervisor import TeamRunner
 from app.security.secrets import redact
 
 
@@ -54,9 +55,12 @@ async def lifespan(app: FastAPI):
         await saver.conn.commit()
         runtime = HarnessRuntime(saver, HarnessServices(approvals=ApprovalStore(settings.poseidon_db_path)))
         app.state.runtime = runtime
+        app.state.team_runner = TeamRunner(settings.poseidon_db_path, runtime) if settings.poseidon_team_enabled else None
         set_runtime(runtime)
         try:
             await runtime.reconcile_approvals()
+            if app.state.team_runner:
+                app.state.team_runner.start()
             # Rewrite legacy plaintext provider overrides using credential references.
             if llm_provider._config_path.exists():
                 llm_provider.save_config()
@@ -64,6 +68,9 @@ async def lifespan(app: FastAPI):
                 telegram_poller.start()
             yield
         finally:
+            if app.state.team_runner:
+                await app.state.team_runner.close()
+                app.state.team_runner = None
             telegram_poller.stop()
             if telegram_poller._task:
                 import asyncio

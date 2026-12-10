@@ -6,13 +6,66 @@ Exposes execution telemetry recorded by TrajectoryStore and durable ledger event
 from __future__ import annotations
 
 from typing import Any
-from fastapi import APIRouter, Depends, Query
+import json
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated
+from app.agents.definitions import SourceId
+from app.config import settings
+from app.models import ConversationKey, Identifier, InboundEvent
+from app.orchestration.store import TaskConflict
 from app.runtime.trajectory import trajectory_store
 from app.security.audit import audit_service
 from app.models import ActorContext
 from app.security.identity import resolve_actor
 
 router = APIRouter(tags=["Trajectory", "Audit", "Gateway"])
+
+
+class TeamRequest(BaseModel):
+    request_id: Identifier
+    thread_id: Identifier
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    source_ids: list[SourceId] | None = Field(default=None, max_length=100)
+
+
+def _team_runner(request: Request):
+    if not settings.poseidon_team_enabled:
+        raise HTTPException(404, "Team mode is unavailable.")
+    runner = getattr(request.app.state, "team_runner", None)
+    if runner is None:
+        raise HTTPException(503, "Team runtime is unavailable.")
+    return runner
+
+
+@router.post("/runs/team", status_code=202)
+async def start_team_run(req: TeamRequest, request: Request, actor: ActorContext = Depends(resolve_actor)):
+    runner = _team_runner(request)
+    event = InboundEvent(actor=actor, conversation_key=ConversationKey(
+        owner_id=actor.owner_id, channel="web", channel_account_id="local_browser", thread_id=req.thread_id,
+    ), text=req.text)
+    try:
+        run_id = runner.store.admit(event, req.request_id, source_ids=req.source_ids)
+    except TaskConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    runner.schedule(run_id)
+    return {"run_id": run_id, "status": runner.store.root(run_id)["status"]}
+
+
+@router.get("/runs/{run_id}/team")
+async def get_team_run(run_id: Identifier, request: Request, actor: ActorContext = Depends(resolve_actor)):
+    runner = _team_runner(request)
+    try:
+        root = runner.store.root(run_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Team run not found.") from exc
+    if root["owner_id"] != actor.owner_id:
+        raise HTTPException(404, "Team run not found.")
+    result = json.loads(root["result_json"]) if root["result_json"] else {}
+    changed = bool(result.get("reply") and runner.evidence_changed(run_id))
+    return {"run_id": run_id, "status": "partial" if changed else root["status"],
+            "reply": "Previously cited evidence is unavailable." if changed else result.get("reply"),
+            "error": result.get("error"), "children": runner.snapshot_children(run_id)}
 
 
 @router.get("/runs/{run_id}/trajectory")

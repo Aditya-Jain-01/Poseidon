@@ -14,6 +14,7 @@ from app.config import settings
 from app.models import InboundEvent, ConversationKey, ToolCall, ToolExecutionContext, ApprovalDecision, RunResult
 from app.memory.memory_engine import memory_engine
 from app.runtime.approval_store import ApprovalStore, ExecutionStore
+from app.runtime.budget import DELEGATE_SCHEMA, reserve_worker_call, team_delegation
 from app.runtime.state import AgentState, ExecutionScope
 from app.runtime.trajectory import trajectory_store
 from app.security.risk_analyzer import RiskAnalyzer
@@ -74,6 +75,8 @@ def _scope(services, state):
 
 
 def _effective_schemas(services, scope):
+    if scope['mode'] == 'supervisor':
+        return [DELEGATE_SCHEMA] if team_delegation.get() else []
     return [
         schema for schema in _current_schemas(services, scope['agent_id'])
         if schema['function']['name'] in scope['tool_ids']
@@ -86,13 +89,22 @@ def _allowed_names(services, state):
     return [schema['function']['name'] for schema in _effective_schemas(services, _scope(services, state))]
 
 
+async def _model_turn(services, state, tools):
+    scope = _scope(services, state)
+    reserve_worker_call("model_calls")
+    if services.llm_call:
+        return await services.llm_call(state['active_agent'], state['messages'], tools=tools)
+    return await qa_agent.call(state['active_agent'], state['messages'], tools=tools,
+                              soul_prompt=scope['instructions'], model_preset=scope['model_preset'])
+
+
 def _tool_message(call, result):
     return ToolMessage(content=json.dumps(result, default=str), tool_call_id=call['id'], name=call['name'], id=f"result:{call['id']}")
 
 
-def _finish_call(state, result, *, external_result=False, uncertain=False):
+def _finish_call(state, result, *, external_result=False, uncertain=False, message=None):
     call = state['current_tool_call']
-    messages = [_tool_message(call, result)]
+    messages = [message or _tool_message(call, result)]
     if uncertain:
         messages.append(AIMessage(content='The tool outcome is uncertain. Check whether the action happened before trying it again.'))
     return {'messages': messages, 'tool_results': [*state['tool_results'], {'tool_call_id': call['id'], 'tool_name': call['name'], 'result': result}],
@@ -111,11 +123,7 @@ def build_graph(checkpointer, services):
             return {'messages': [AIMessage(content='I stopped because this request exceeded the configured execution limit.')], 'pending_tool_calls': [], 'current_tool_call': None}
         scope = _scope(services, state)
         tools = _effective_schemas(services, scope)
-        if services.llm_call:
-            result = await services.llm_call(state['active_agent'], state['messages'], tools=tools)
-        else:
-            result = await qa_agent.call(state['active_agent'], state['messages'], tools=tools,
-                                         soul_prompt=scope['instructions'], model_preset=scope['model_preset'])
+        result = await _model_turn(services, state, tools)
         calls = []
         for call in result.get('tool_calls') or []:
             calls.append(ToolCall.model_validate(call).model_dump())
@@ -146,6 +154,8 @@ def build_graph(checkpointer, services):
         allowed_names = [schema['function']['name'] for schema in _effective_schemas(services, scope)]
         if call['name'] not in allowed_names:
             policy = {'decision': 'deny', 'reasons': ['Tool is outside the execution scope']}
+        elif scope['mode'] == 'supervisor' and call['name'] == 'delegate_task':
+            policy = {'decision': 'allow'}
         elif services.tool_tier is not None:
             tier = services.tool_tier(call['name'])
             policy = {'decision': 'require_approval' if tier == 'approval_required' else 'allow', 'reasons': [], 'policy_version': 'test-adapter'}
@@ -157,6 +167,8 @@ def build_graph(checkpointer, services):
                     policy = {'decision': 'require_approval', 'reasons': verdict.reasons, 'policy_version': 'test-adapter'}
         else:
             policy = services.tools.decide(call, context, agent_allowed_tools=allowed_names, calls_used=state['tool_call_count'], max_calls=settings.poseidon_max_tool_calls).model_dump()
+        if scope['mode'] == 'worker' and policy['decision'] == 'require_approval':
+            policy = {'decision': 'deny', 'reasons': ['Workers cannot request approval']}
         return {'execution_scope': scope, 'pending_tool_calls': queue, 'current_tool_call': call,
                 'policy_decision': policy, 'approval_status': ''}
 
@@ -193,15 +205,21 @@ def build_graph(checkpointer, services):
             return _finish_call(state, {'error': 'paused', 'detail': 'Tool execution is paused by the operator.'})
         if call['name'] not in _allowed_names(services, state):
             return _finish_call(state, {'error': 'permission_denied'})
+        if _scope(services, state)['mode'] == 'supervisor' and call['name'] == 'delegate_task':
+            message = await team_delegation.get()(call)
+            return _finish_call(state, json.loads(message.content), message=message)
         if state['tool_call_count'] >= settings.poseidon_max_tool_calls:
             return _finish_call(state, {'error': 'tool_call_limit'})
         previous = services.executions.get(state['run_id'], call)
         if previous and previous['status'] in {'completed', 'failed'}:
             return _finish_call(state, json.loads(previous['result_json']), external_result=external_result)
+        scope = _scope(services, state)
+        reserve_worker_call("tool_calls")
         if state.get('approval_status') == 'approved':
             request = services.approvals.park(state['run_id'], call, state)
             services.approvals.consume(request['id'], state['user_id'], call, state['conversation_key'], policy_version=state['policy_decision'].get('policy_version'))
-        if not services.executions.claim(state['run_id'], call):
+        retryable_read = (scope['mode'] == 'worker' and services.tools.is_read_only(call['name']))
+        if not services.executions.claim(state['run_id'], call) and not retryable_read:
             previous = services.executions.get(state['run_id'], call)
             result = json.loads(previous['result_json']) if previous and previous['result_json'] else {'error': 'execution_uncertain', 'detail': 'An earlier execution has no durable terminal result; it will not be repeated automatically.'}
             return _finish_call(state, result, external_result=external_result if previous and previous['result_json'] else False, uncertain=result.get('error') == 'execution_uncertain')
@@ -214,7 +232,11 @@ def build_graph(checkpointer, services):
             if services.tool_executor:
                 result = await services.tool_executor(call['name'], arguments)
             else:
-                context = ToolExecutionContext(actor=state['actor'], conversation_key=state['conversation_key'], run_id=state['run_id'], agent_id=state['active_agent'], is_tainted=state['is_tainted'], taint_sources=state['taint_sources'])
+                context = ToolExecutionContext(
+                    actor=state['actor'], conversation_key=state['conversation_key'], run_id=state['run_id'],
+                    agent_id=state['active_agent'], is_tainted=state['is_tainted'], taint_sources=state['taint_sources'],
+                    knowledge_grants=scope['knowledge_grants'], brain_source_ids=scope.get('brain_source_ids'),
+                )
                 result = await services.tools.execute(call, context, approval_granted=state.get('approval_status') == 'approved')
             result = json.loads(json.dumps(result, default=str))
         except ExecutionTimeoutError:
@@ -285,14 +307,17 @@ def get_runtime(runtime=None):
     return resolved
 
 
-def _initial_state(event, run_id, agent_id, services, *, mode='direct'):
+def _initial_state(event, run_id, agent_id, services, *, mode='direct', brain_source_ids=None):
+    scope = _new_scope(services, agent_id, mode)
+    if brain_source_ids is not None:
+        scope['brain_source_ids'] = list(brain_source_ids)
     if mode in {'worker', 'preview'}:
         messages, telemetry = [HumanMessage(content=event.text)], {}
     else:
         hydrated = services.memory.hydrate_context(agent_id=agent_id, user_id=event.user_id, user_text=event.text, conversation_key=event.conversation_key)
         messages, telemetry = list(hydrated.messages), hydrated.telemetry
     tainted = event.is_tainted or is_channel_untrusted(event.channel)
-    return {'execution_scope': _new_scope(services, agent_id, mode), 'messages': messages, 'user_id': event.user_id, 'channel': event.channel, 'run_id': run_id,
+    return {'execution_scope': scope, 'messages': messages, 'user_id': event.user_id, 'channel': event.channel, 'run_id': run_id,
             'conversation_key': event.conversation_key.model_dump(), 'actor': event.actor.model_dump(), 'user_text': event.text,
             'iteration_count': 0, 'tool_call_count': 0, 'is_tainted': tainted,
             'taint_sources': list(dict.fromkeys([*event.taint_sources, *([event.channel] if tainted else [])])),

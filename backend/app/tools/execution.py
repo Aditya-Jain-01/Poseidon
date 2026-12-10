@@ -33,6 +33,8 @@ class ToolExecutionService:
         signature = inspect.signature(tool['handler'])
         if 'owner_id' in signature.parameters:
             arguments['owner_id'] = context.actor.owner_id
+        if 'execution_context' in signature.parameters:
+            arguments['execution_context'] = context
         if approval_granted and '_operator_approved' in signature.parameters:
             arguments['_operator_approved'] = True
         result = await ExecutionGuard.execute(call.name, tool["handler"], arguments, timeout_seconds=tool["timeout_seconds"])

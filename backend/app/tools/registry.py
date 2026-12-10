@@ -5,11 +5,12 @@ All tools (native and MCP) share this unified interface and least-privilege boun
 from __future__ import annotations
 
 import asyncio
+import inspect
 from typing import Any, Callable
 from app.agents.profiles import soul_store
 from app.models import RESERVED_ARGUMENTS
 from app.security.sandbox import ExecutionGuard
-from app.tools.builtins import calendar, crm, notes_reminders, skill_manage
+from app.tools.builtins import calendar, crm, knowledge, notes_reminders, skill_manage
 
 
 def _schema(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -53,6 +54,20 @@ BASE_TOOL_REGISTRY: dict[str, dict[str, Any]] = {
     "skill_manage_write": {"name": "skill_manage_write", "description": "Create a procedural skill.", "tier": "approval_required", "base_tier": "approval_required", "has_side_effects": True, "timeout_seconds": 5, "trusted_provenance": "built_in", "allowed_agents": ["*"], "handler": skill_manage.skill_manage_write, "schema": _schema("skill_manage_write", "Create a procedural skill.", {"name": {"type": "string"}, "description": {"type": "string"}, "triggers": {"type": "array", "items": {"type": "string"}}, "content": {"type": "string"}}, ["name", "description", "triggers", "content"])},
 }
 
+for handler, description in (
+    (knowledge.search_brain, "Search granted Brain passages."),
+    (knowledge.search_facts, "Search granted saved facts."),
+    (knowledge.search_episodes, "Search granted conversation episodes."),
+):
+    name = handler.__name__
+    BASE_TOOL_REGISTRY[name] = {
+        "name": name, "description": description, "tier": "auto", "base_tier": "auto",
+        "has_side_effects": False, "timeout_seconds": 10, "trusted_provenance": "built_in",
+        "allowed_agents": ["*"], "handler": handler,
+        "schema": _schema(name, description, {
+            "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+        }, ["query"]),
+    }
 
 _REQUIRED_FIELDS = {"name", "description", "schema", "base_tier", "has_side_effects", "timeout_seconds", "trusted_provenance", "allowed_agents", "handler"}
 
@@ -171,6 +186,8 @@ async def execute_tool(tool_name: str, arguments: dict[str, Any] | None = None) 
         raise PermissionError('External handlers are disabled until isolated execution is available')
     if tool['base_tier'] != 'auto' or tool['has_side_effects']:
         raise PermissionError('This helper only executes read-only built-in tools')
+    if 'execution_context' in inspect.signature(tool['handler']).parameters:
+        raise PermissionError('This tool requires a trusted run context')
 
     from app.security.guardrails import guardrail_store
     guardrail_store.require_active()
