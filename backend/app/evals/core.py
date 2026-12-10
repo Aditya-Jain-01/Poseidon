@@ -61,6 +61,21 @@ def evaluate_case(case: dict[str, Any], actual: dict[str, Any] | None = None) ->
         checks.append(Check("quotes_present", bool(sources) and all(
             isinstance(source.get("evidence"), str) and source["evidence"].strip()
             for source in sources if isinstance(source, dict)) and all(isinstance(source, dict) for source in sources)))
+    for field in ("status", "child_count", "effect_count", "delivery_count"):
+        if field in expected:
+            checks.append(Check(field, actual.get(field) == expected[field]))
+    for field, observed_field, exclude in (
+        ("source_ids", "source_ids", False),
+        ("excluded_source_ids", "source_ids", True),
+        ("child_agents", "child_agents", False),
+    ):
+        if field in expected:
+            observed = actual.get(observed_field)
+            checked = set(expected[field])
+            matches = isinstance(observed, list) and (
+                checked.isdisjoint(observed) if exclude else checked.issubset(observed)
+            )
+            checks.append(Check(field, matches))
     if not checks:
         raise ValueError(f"{case_id}: no deterministic checks configured")
     return {"id": case_id, "passed": all(check.passed for check in checks),

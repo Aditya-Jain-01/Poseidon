@@ -82,3 +82,33 @@ async def test_judge_receives_structured_routing_and_approval_fields(monkeypatch
     assert observed["active_agent"] == "nereus"
     assert observed["approval_request"]["tool_name"] == "crm_write"
     assert result["model"] == "test-model"
+
+
+@pytest.mark.asyncio
+async def test_orchestration_report_only_compares_equivalent_local_captures(monkeypatch):
+    common = {
+        "input": "Review Atlas", "reviewer": "Fixture reviewer", "pair_id": "atlas",
+        "actual": {"effect_count": 0}, "expected": {"effect_count": 0},
+        "evidence_ids": ["atlas-progress"], "capture_kind": "local-model",
+        "measurement": {"model": "fixture-model", "elapsed_ms": 10, "model_calls": 1,
+                        "tool_calls": 1, "provider_tokens": None},
+    }
+    direct = common | {"id": "direct", "mode": "direct"}
+    team = common | {"id": "team", "mode": "team",
+                     "measurement": common["measurement"] | {"elapsed_ms": 14}}
+    synthetic = common | {"id": "synthetic", "mode": "team", "pair_id": None,
+                          "capture_kind": "synthetic", "measurement": None}
+    monkeypatch.setattr("app.evals.runner.read_cases", lambda _: [direct, team, synthetic])
+    report = await run(Path("unused"))
+    assert report["captures"]["synthetic"]["team"]["cases"] == 1
+    assert report["captures"]["local-model"]["team"]["cases"] == 1
+    assert report["comparisons"][0]["team_minus_direct_ms"] == 4
+
+    team["evidence_ids"] = []
+    report = await run(Path("unused"))
+    assert not report["comparisons"][0]["comparable"]
+    assert report["comparisons"][0]["team_minus_direct_ms"] is None
+
+    team["reviewer"] = None
+    with pytest.raises(ValueError, match="human reviewer"):
+        await run(Path("unused"))
