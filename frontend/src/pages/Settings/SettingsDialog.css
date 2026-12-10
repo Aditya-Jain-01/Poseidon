@@ -21,3 +21,5 @@
  .settings-dialog .settings-tab-btn { flex: 0 0 auto; font-size: 12px; padding: 10px; }
  .settings-dialog-close { top: 16px; right: 14px; }
 }
+
+.settings-create-agent { position: absolute; top: 22px; right: 68px; z-index: 2; }

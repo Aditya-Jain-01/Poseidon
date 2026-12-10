@@ -27,7 +27,7 @@ describe('AgentView', () => {
     fireEvent.change(screen.getByPlaceholderText('Study Coach'), { target: { value: 'Study Coach' } });
     fireEvent.change(screen.getByPlaceholderText('Describe its role, working style, and limits.'), { target: { value: 'Help me plan study sessions.' } });
     fireEvent.click(screen.getByRole('checkbox', { name: /Read local calendar/ }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create agent' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save draft' }));
 
     await waitFor(() => expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({
       display_name: 'Study Coach', model_preset: 'local', tools: ['calendar_read'],

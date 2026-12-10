@@ -85,3 +85,8 @@
 @media (max-width: 760px) { .agent-view-content { padding: 30px 18px 65px; } .agent-page-head { align-items: flex-start; margin-bottom: 36px; } .agent-detail-head { align-items: flex-start; flex-direction: column; } .agent-detail-grid { grid-template-columns: 1fr; } .agent-detail-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; } }
 @media (max-width: 540px) { .agent-page-head { flex-direction: column; gap: 18px; } .agent-create { width: 100%; } .agent-list-heading { align-items: flex-start; } .agent-list-heading button { font-size: 0; } .agent-list-heading button svg { width: 18px; height: 18px; } .agent-card-grid { grid-template-columns: 1fr; } .agent-detail-actions { width: 100%; } .agent-detail-actions button { flex: 1; } .agent-detail-meta { grid-template-columns: 1fr; } .agent-dialog-backdrop { padding: 0; } .agent-dialog { max-height: 100dvh; height: 100dvh; border-radius: 0; } }
 @media (prefers-reduced-motion: reduce) { .agent-card { transition: none; } }
+
+.agent-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.agent-dialog { margin: auto; }
+.agent-dialog-actions { flex-wrap: wrap; }
+.agent-dialog:not([open]) { display: none; }

@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useCallback, useRef, useState, useEffect } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import { sendChatMessage, sendApprovalDecision } from '../api/chat';
+import { sendChatMessage, sendApprovalDecision, startTeamRun, getTeamRun, cancelTeamRun } from '../api/chat';
 import { useAgents } from './AgentContext';
 
 export const ChatContext = createContext(null);
+const TEAM_TERMINAL = new Set(['completed', 'partial', 'failed', 'cancelled', 'timed_out']);
 
 /**
  * Creates a default initial session object.
@@ -32,6 +33,8 @@ export function ChatProvider({ children }) {
   const [error, setError] = useState(null);
   const [selectedTurn, setSelectedTurn] = useState(null);
   const [approvalStatuses, setApprovalStatuses] = useState({});
+  const [teamMode, setTeamMode] = useState(false);
+  const [teamSnapshot, setTeamSnapshot] = useState(null);
   const abortControllerRef = useRef(null);
 
   // Overview Drawer State (Right)
@@ -68,6 +71,61 @@ export function ChatProvider({ children }) {
   // Get active session
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0] || null;
   const messages = activeSession ? activeSession.messages : [];
+  const teamRunId = activeSession?.teamRunId;
+  const teamRun = teamSnapshot?.run_id === teamRunId ? teamSnapshot : null;
+
+  useEffect(() => {
+    if (!teamRunId) return;
+    const controller = new AbortController();
+    const sessionId = activeSession.id;
+    let timer;
+    async function poll() {
+      try {
+        const snapshot = await getTeamRun(teamRunId, controller.signal);
+        if (controller.signal.aborted) return;
+        setTeamSnapshot(snapshot);
+        if (snapshot.reply || snapshot.approval || TEAM_TERMINAL.has(snapshot.status)) {
+          setSessions((prev) => prev.map((session) => {
+            if (session.id !== sessionId || session.teamRunId !== teamRunId) return session;
+            const id = `team-${teamRunId}`;
+            const old = session.messages.find((message) => message.id === id);
+            const message = {
+              id, role: 'agent', activeAgent: 'poseidon', runId: teamRunId,
+              content: snapshot.reply || snapshot.error || snapshot.status.replaceAll('_', ' '),
+              approvalRequest: snapshot.approval,
+              timestamp: old?.timestamp || new Date().toISOString(),
+            };
+            return { ...session, messages: old ? session.messages.map((entry) =>
+              entry.id === id ? message : entry) : [...session.messages, message] };
+          }));
+        }
+        if (!TEAM_TERMINAL.has(snapshot.status)) timer = setTimeout(poll, 1000);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setError(err.message || 'Could not load team activity.');
+        if (err.status === 404) {
+          setSessions((prev) => prev.map((session) => session.id === sessionId && session.teamRunId === teamRunId
+            ? { ...session, teamRunId: null } : session));
+        } else {
+          timer = setTimeout(poll, 1000);
+        }
+      }
+    }
+    poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [activeSession?.id, teamRunId, setSessions]);
+
+  const stopTeamRun = useCallback(async () => {
+    if (!teamRunId) return;
+    try {
+      await cancelTeamRun(teamRunId);
+    } catch (err) {
+      setError(err.message || 'Could not stop the team run.');
+    }
+  }, [teamRunId]);
 
   const idCounter = useRef(0);
 
@@ -130,7 +188,7 @@ export function ChatProvider({ children }) {
   }, [setSessions, setActiveSessionId]);
 
   // Send message in current active session
-  const sendMessage = useCallback(async (text) => {
+  const sendMessage = useCallback(async (text, { team = false } = {}) => {
     if (!text.trim() || isLoading) return;
 
     // Abort any previous inflight request
@@ -177,6 +235,14 @@ export function ChatProvider({ children }) {
     setError(null);
 
     try {
+      if (team) {
+        const { run_id } = await startTeamRun({
+          request_id: userMessage.id, thread_id: targetSessionId, text: text.trim(),
+        }, controller.signal);
+        setSessions((prev) => prev.map((session) => session.id === targetSessionId
+          ? { ...session, teamRunId: run_id } : session));
+        return;
+      }
       const data = await sendChatMessage(text.trim(), 'local_user', controller.signal, targetSessionId, activeAgentId);
 
       const agentMessage = {
@@ -302,6 +368,7 @@ export function ChatProvider({ children }) {
           ...prev,
           [approvalId]: { status: decision, error: null },
         }));
+        if (data.receipt) return;
 
         const agentMessage = {
           id: nextId(),
@@ -390,6 +457,12 @@ export function ChatProvider({ children }) {
     error,
     setError,
     approvalStatuses,
+    activeAgentId,
+    teamMode,
+    setTeamMode,
+    teamRun,
+    teamRunId,
+    stopTeamRun,
 
     // Session Actions
     createNewSession,

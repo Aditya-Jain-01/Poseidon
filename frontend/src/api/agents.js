@@ -59,3 +59,11 @@ export async function checkLLMHealth(agentId) {
 export async function fetchTrajectory(runId) {
   return api(`/runs/${runId}/trajectory`);
 }
+
+export function previewAgent(draft, question) {
+  return api('/agents/test', { method: 'POST', body: { draft, question } });
+}
+
+export function draftAgent(description) {
+  return api('/agents/draft', { method: 'POST', body: { description } });
+}

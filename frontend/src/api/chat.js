@@ -4,6 +4,18 @@
 
 import { api } from './client';
 
+export function startTeamRun(body, signal) {
+  return api('/runs/team', { method: 'POST', body, signal });
+}
+
+export function getTeamRun(runId, signal) {
+  return api(`/runs/${encodeURIComponent(runId)}/team`, { signal });
+}
+
+export function cancelTeamRun(runId) {
+  return api(`/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
+}
+
 /**
  * Send a message to the agent and get a reply.
  * @param {string} text — the user's message

@@ -897,3 +897,16 @@
   border-color: var(--color-accent-border);
   font-weight: 600;
 }
+.team-activity {
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+
+.team-activity details {
+  border-bottom: 1px solid var(--border-subtle, #7775);
+  padding: 10px 0;
+}
+
+.team-activity summary {
+  cursor: pointer;
+}

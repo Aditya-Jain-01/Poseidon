@@ -1,6 +1,8 @@
 import React, { useState, useRef } from 'react';
 import { ArrowDown, Download, PanelRight, PanelRightClose } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
+import { useHealth } from '../../context/HealthContext';
+import ChatAgentDraft from './ChatAgentDraft';
 import MessageBubble from './MessageBubble';
 import MessageInput from './MessageInput';
 import TypingIndicator from './TypingIndicator';
@@ -19,7 +21,29 @@ export function ChatDock() {
     activeSessionId,
     isOverviewOpen,
     toggleOverview,
+    openOverview,
+    activeAgentId,
+    teamMode,
+    setTeamMode,
+    teamRun,
+    teamRunId,
+    stopTeamRun,
+    error,
   } = useChat();
+  const { capabilities } = useHealth();
+  const teamAvailable = capabilities?.team_enabled && (!activeAgentId || activeAgentId === 'poseidon');
+  const teamBusy = Boolean(teamRunId && (!teamRun ||
+    ['queued', 'running', 'awaiting_approval', 'cancel_requested'].includes(teamRun.status)));
+  const composer = {
+    onSend: (text) => sendMessage(text, { team: Boolean(teamMode && teamAvailable) }),
+    onStop: teamBusy ? stopTeamRun : stopGeneration,
+    disabled: isLoading || teamBusy,
+    draftControl: <ChatAgentDraft key={activeSessionId} />,
+    teamControl: teamAvailable ? (
+      <button type="button" className="input-model-btn" aria-pressed={teamMode}
+        disabled={isLoading || teamBusy} onClick={() => setTeamMode(!teamMode)}>Team</button>
+    ) : null,
+  };
 
   const [activeView, setActiveView] = useState('chat'); // 'chat' | 'trajectory'
 
@@ -76,6 +100,8 @@ export function ChatDock() {
           </div>
 
           <div className="top-bar-right">
+            {teamRunId && <button type="button" id="team-activity-trigger"
+              className="view-btn" onClick={() => openOverview('team')}>View activity</button>}
             <button
               type="button"
               className="top-bar-icon-btn"
@@ -106,7 +132,7 @@ export function ChatDock() {
         <div className="chat-start">
           <h1>What’s on your mind today?</h1>
           <div className="chat-start-input">
-            <MessageInput onSend={sendMessage} onStop={stopGeneration} disabled={isLoading} isHero={true} />
+            <MessageInput {...composer} isHero />
           </div>
           <p className="chat-start-note">Poseidon can make mistakes. Verify important information.</p>
         </div>
@@ -120,6 +146,10 @@ export function ChatDock() {
               ))}
 
               {isLoading && <TypingIndicator />}
+              {teamBusy && <p role="status" className="team-chat-status">
+                {teamRun?.status.replaceAll('_', ' ') || 'Loading team activity'}
+              </p>}
+              {teamRunId && error && <p role="alert">{error}</p>}
 
             </div>
           </div>
@@ -127,7 +157,7 @@ export function ChatDock() {
           {!isFollowing && <button type="button" className="chat-jump-latest" onClick={jumpToLatest}><ArrowDown size={15} /> Latest</button>}
 
           <div className="chat-canvas-input-wrapper">
-            <MessageInput onSend={sendMessage} onStop={stopGeneration} disabled={isLoading} isHero={false} />
+            <MessageInput {...composer} />
           </div>
         </>
       )}

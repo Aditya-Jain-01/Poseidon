@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { 
   X, 
   Brain, 
@@ -16,11 +16,21 @@ import ArchitectureMap from '../ArchitectureMap/ArchitectureMap';
 import './RightPanel.css';
 
 export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandlers }) {
-  const { messages, isLoading, selectedTurn, overviewTab, setOverviewTab } = useChat();
+  const { messages, isLoading, selectedTurn, overviewTab, setOverviewTab,
+    teamRun, teamRunId, stopTeamRun } = useChat();
   const { isConnected, modelName } = useHealth();
+  const closeButton = useRef(null);
+  const showingTeam = overviewTab === 'team' && Boolean(teamRunId);
+  useEffect(() => {
+    if (!isCollapsed && showingTeam) closeButton.current?.focus();
+  }, [isCollapsed, showingTeam]);
+  function closeInspector() {
+    onToggleCollapse();
+    if (showingTeam) document.getElementById('team-activity-trigger')?.focus();
+  }
 
   // Derive active tab from overviewTab to eliminate duplicated state and cascading renders
-  const activeTab = overviewTab === 'topology'
+  const activeTab = showingTeam ? 'team' : overviewTab === 'topology'
     ? 'topology'
     : overviewTab === 'telemetry' || overviewTab === 'status'
       ? 'telemetry'
@@ -92,7 +102,8 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
   if (isCollapsed) return null;
 
   return (
-    <aside className="right-panel" style={{ width: width ? `${width}px` : undefined }}>
+    <aside className="right-panel" style={{ width: width ? `${width}px` : undefined }}
+      onKeyDown={(event) => { if (event.key === 'Escape') closeInspector(); }}>
       {/* Resizable Drag Handle / Slider */}
       <div 
         className="right-panel-resize-handle" 
@@ -115,7 +126,7 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
         </div>
 
         <div className="right-header-actions">
-          <button className="icon-action-btn" onClick={onToggleCollapse} title="Close Inspector">
+          <button ref={closeButton} className="icon-action-btn" onClick={closeInspector} title="Close Inspector">
             <X size={15} />
           </button>
         </div>
@@ -123,6 +134,8 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
 
       {/* Tab Navigation */}
       <div className="inspector-tabs-bar">
+        {teamRunId && <button type="button" className={`inspector-tab-item ${showingTeam ? 'active' : ''}`}
+          onClick={() => handleTabClick('team')}>Team activity</button>}
         <button
           type="button"
           className={`inspector-tab-item ${activeTab === 'turn' ? 'active' : ''}`}
@@ -151,6 +164,27 @@ export function RightPanel({ isCollapsed, onToggleCollapse, width, resizeHandler
 
       {/* Content Area */}
       <div className="right-panel-content">
+        {showingTeam && <section className="team-activity" aria-label="Team activity">
+          <p role="status">{teamRun?.status.replaceAll('_', ' ') || 'Loading team activity'}</p>
+          {teamRun && ['queued', 'running', 'awaiting_approval', 'cancel_requested'].includes(teamRun.status) &&
+            <button type="button" className="inspector-tab-item" onClick={stopTeamRun}
+              disabled={teamRun.status === 'cancel_requested'}>Stop run</button>}
+          {teamRun?.error && <p role="alert">{teamRun.error}</p>}
+          {teamRun?.children.map((child) => <details key={child.task_id}>
+            <summary>{child.agent_id} · {child.status.replaceAll('_', ' ')}</summary>
+            <p>{child.goal}{child.elapsed_seconds != null && ` · ${child.elapsed_seconds}s`}</p>
+            {child.dependency_ids.length > 0 && <p>Depends on {child.dependency_ids.map((id) =>
+              teamRun.children.find((task) => task.task_id === id)?.agent_id || id).join(', ')}</p>}
+            {child.error && <p>{child.error}</p>}
+            {child.milestones.length > 0 && <ul>{child.milestones.map((event, index) =>
+              <li key={index}>{event.step_type.replaceAll('_', ' ')}</li>)}</ul>}
+            {child.citations.length > 0 && <ul>{child.citations.map((citation) =>
+              <li key={citation.excerpt_id}>{citation.source_id}</li>)}</ul>}
+          </details>)}
+          {teamRun?.receipts?.map((receipt) => <p key={receipt.approval_id}>
+            {receipt.effect ? `${receipt.effect.kind} saved: ${receipt.effect.text}` : 'Action declined'}
+          </p>)}
+        </section>}
         {activeTab === 'turn' && (
           <div className="turn-inspector-view animate-fade-in">
             {displayTurn ? (

@@ -26,7 +26,7 @@ const SLASH_COMMANDS = [
 /**
  * Floating Pill Input Bar
  */
-export function MessageInput({ onSend, onStop, disabled = false, isHero = false }) {
+export function MessageInput({ onSend, onStop, disabled = false, isHero = false, teamControl, draftControl }) {
   const navigate = useNavigate();
   const { modelName } = useHealth();
   const { clearChat, openOverview, setError } = useChat();
@@ -248,6 +248,9 @@ export function MessageInput({ onSend, onStop, disabled = false, isHero = false 
           aria-activedescendant={isSlashMode && matchingCommands.length > 0 ? `slash-command-${Math.min(slashIndex, matchingCommands.length - 1)}` : undefined}
         />
 
+        <div className="input-options">
+        {teamControl}
+        {draftControl}
         <button
           type="button"
           className="input-model-btn"
@@ -257,6 +260,7 @@ export function MessageInput({ onSend, onStop, disabled = false, isHero = false 
         >
           <span>{modelName || 'Model settings'}</span> <ChevronDown size={13} />
         </button>
+        </div>
 
         <button
           type="button"
