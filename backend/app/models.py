@@ -112,6 +112,7 @@ class ToolExecutionContext(DomainModel):
     is_tainted: bool = False
     taint_sources: list[str] = Field(default_factory=list)
     knowledge_grants: dict[str, Any] = Field(default_factory=dict)
+    is_preview: bool = False
     brain_source_ids: list[str] | None = None
 
 

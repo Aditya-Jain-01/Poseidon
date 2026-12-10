@@ -34,6 +34,7 @@ from app.security.secrets import redact
 async def lifespan(app: FastAPI):
     validate_network_config()
     app.state.capabilities = check_runtime()
+    app.state.capabilities['team_enabled'] = settings.poseidon_team_enabled
     apply_migrations(settings.poseidon_db_path, settings.poseidon_embedding_dim)
     BrainService(settings.brain_vault_path, settings.poseidon_db_path).ensure_vault()
     with connection(settings.poseidon_db_path) as conn:

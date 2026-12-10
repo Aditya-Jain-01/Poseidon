@@ -81,7 +81,7 @@ class TeamStore:
     def unfinished(self):
         with connection(self.db_path) as conn:
             return [row["id"] for row in conn.execute(
-                "SELECT id FROM team_runs WHERE status IN ('queued','running','cancel_requested')")]
+                "SELECT id FROM team_runs WHERE status IN ('queued','running','cancel_requested','awaiting_approval')")]
 
     def reserve_root(self, root_id, kind):
         with self._write() as conn:
@@ -97,8 +97,8 @@ class TeamStore:
             root = self._get(conn, "team_runs", root_id)
             if self.clock() < root["deadline"] or root["status"] in TERMINAL:
                 return
-            conn.execute("UPDATE team_tasks SET status='timed_out',lease_token=NULL,lease_until=NULL "
-                         "WHERE root_id=? AND status IN ('queued','running')", (root_id,))
+            conn.execute("UPDATE team_tasks SET status='timed_out',finished_at=?,lease_token=NULL,lease_until=NULL "
+                         "WHERE root_id=? AND status IN ('queued','running')", (self.clock(), root_id))
             conn.execute("UPDATE team_runs SET status='timed_out' WHERE id=?", (root_id,))
 
     def admit(self, event, request_id, *, source_ids=None):
@@ -117,7 +117,8 @@ class TeamStore:
                 return previous["id"]
             active = conn.execute(
                 "SELECT 1 FROM team_runs WHERE owner_id=? AND thread_id=? "
-                "AND status IN ('queued','running','cancel_requested') AND deadline>? LIMIT 1",
+                "AND (status='awaiting_approval' OR "
+                "(status IN ('queued','running','cancel_requested') AND deadline>?)) LIMIT 1",
                 (event.user_id, event.channel_thread_id, self.clock()),
             ).fetchone()
             if active:
@@ -147,16 +148,27 @@ class TeamStore:
             if root["status"] in TERMINAL | {"cancel_requested"} or self.clock() >= root["deadline"]:
                 raise TaskConflict("This run cannot queue more work.")
             if not snapshot:
-                raise TaskConflict("The Knowledge profile is unavailable.")
+                raise TaskConflict("The worker profile is unavailable.")
+            dependencies = request.get("dependency_ids", [])
+            if snapshot["agent_id"] == "planner":
+                if not dependencies:
+                    raise TaskConflict("Planner requires completed Knowledge findings.")
+                for dependency_id in dependencies:
+                    dependency = conn.execute(
+                        "SELECT 1 FROM team_tasks WHERE id=? AND root_id=? AND agent_id='knowledge' AND status='completed'",
+                        (dependency_id, root_id),
+                    ).fetchone()
+                    if not dependency:
+                        raise TaskConflict("Planner dependency must be completed Knowledge work in the same run.")
             count = conn.execute("SELECT count(*) FROM team_tasks WHERE root_id=?", (root_id,)).fetchone()[0]
             if count >= MAX_TASKS:
                 raise TaskConflict("The delegation limit has been reached.")
             task_id = f"worker-{uuid4()}"
             conn.execute(
-                "INSERT INTO team_tasks(id,root_id,parent_run_id,call_id,checkpoint_id,input_hash,request_json,agent_id,scope_json) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO team_tasks(id,root_id,parent_run_id,call_id,checkpoint_id,input_hash,request_json,agent_id,scope_json,dependencies_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (task_id, root_id, root_id, call_id, task_id, digest, _serialize(request),
-                 snapshot["agent_id"], _serialize(snapshot)),
+                 snapshot["agent_id"], _serialize(snapshot), _serialize(dependencies)),
             )
             return task_id
 
@@ -182,9 +194,9 @@ class TeamStore:
             ).fetchone()
             if root["status"] in {"cancel_requested", "cancelled"} or now >= root["deadline"]:
                 status = "cancelled" if root["status"] in {"cancel_requested", "cancelled"} else "timed_out"
-                conn.execute("UPDATE team_tasks SET status=?,lease_token=NULL,lease_until=NULL "
+                conn.execute("UPDATE team_tasks SET status=?,finished_at=?,lease_token=NULL,lease_until=NULL "
                              "WHERE root_id=? AND (status='queued' OR (status='running' AND lease_until<=?))",
-                             (status, root["id"], now))
+                             (status, now, root["id"], now))
                 if status == "timed_out":
                     conn.execute("UPDATE team_runs SET status=? WHERE id=?", (status, root["id"]))
                 else:
@@ -193,8 +205,9 @@ class TeamStore:
             if active and (active["id"] != task_id or active["lease_until"] > now):
                 raise TaskConflict("A worker is already active. Resume the interrupted worker first.")
             token = uuid4().hex
-            conn.execute("UPDATE team_tasks SET status='running',lease_token=?,lease_until=? WHERE id=?",
-                         (token, now + LEASE_SECONDS, task_id))
+            conn.execute("UPDATE team_tasks SET status='running',lease_token=?,lease_until=?,"
+                         "started_at=COALESCE(started_at,?) WHERE id=?",
+                         (token, now + LEASE_SECONDS, now, task_id))
             conn.execute("UPDATE team_runs SET status='running' WHERE id=?", (root["id"],))
             return self._get(conn, "team_tasks", task_id), token
 
@@ -227,13 +240,13 @@ class TeamStore:
             elif now >= root["deadline"]:
                 status, result = "timed_out", None
                 conn.execute("UPDATE team_runs SET status='timed_out' WHERE id=?", (root["id"],))
-                conn.execute("UPDATE team_tasks SET status='timed_out' WHERE root_id=? AND status='queued'",
-                             (root["id"],))
+                conn.execute("UPDATE team_tasks SET status='timed_out',finished_at=? WHERE root_id=? AND status='queued'",
+                             (now, root["id"]))
             elif now >= task["lease_until"]:
                 raise TaskConflict("The worker claim has expired.")
             conn.execute(
-                "UPDATE team_tasks SET status=?,result_json=?,lease_token=NULL,lease_until=NULL WHERE id=?",
-                (status, _serialize(result) if result is not None else None, task_id),
+                "UPDATE team_tasks SET status=?,result_json=?,finished_at=?,lease_token=NULL,lease_until=NULL WHERE id=?",
+                (status, _serialize(result) if result is not None else None, now, task_id),
             )
             self._settle_root(conn, root)
             return self._get(conn, "team_tasks", task_id)
@@ -263,7 +276,8 @@ class TeamStore:
                 return root["status"]
             root["status"] = "cancel_requested"
             conn.execute("UPDATE team_runs SET status='cancel_requested' WHERE id=?", (root_id,))
-            conn.execute("UPDATE team_tasks SET status='cancelled',lease_token=NULL,lease_until=NULL "
+            now = self.clock()
+            conn.execute("UPDATE team_tasks SET status='cancelled',finished_at=?,lease_token=NULL,lease_until=NULL "
                          "WHERE root_id=? AND (status='queued' OR (status='running' AND lease_until<=?))",
-                         (root_id, self.clock()))
+                         (now, root_id, now))
             return self._settle_root(conn, root)

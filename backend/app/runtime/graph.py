@@ -14,7 +14,7 @@ from app.config import settings
 from app.models import InboundEvent, ConversationKey, ToolCall, ToolExecutionContext, ApprovalDecision, RunResult
 from app.memory.memory_engine import memory_engine
 from app.runtime.approval_store import ApprovalStore, ExecutionStore
-from app.runtime.budget import DELEGATE_SCHEMA, reserve_worker_call, team_delegation
+from app.runtime.budget import DELEGATE_SCHEMA, reserve_worker_call, team_delegation, team_targets
 from app.runtime.state import AgentState, ExecutionScope
 from app.runtime.trajectory import trajectory_store
 from app.security.risk_analyzer import RiskAnalyzer
@@ -76,7 +76,18 @@ def _scope(services, state):
 
 def _effective_schemas(services, scope):
     if scope['mode'] == 'supervisor':
-        return [DELEGATE_SCHEMA] if team_delegation.get() else []
+        targets = team_targets.get()
+        if not team_delegation.get() or not targets:
+            return []
+        schema = deepcopy(DELEGATE_SCHEMA)
+        function = schema["function"]
+        function["parameters"]["properties"]["target_agent_id"]["enum"] = [agent_id for agent_id, _ in targets]
+        function["description"] += " Available workers: " + "; ".join(
+            f"{agent_id}: {description}" for agent_id, description in targets)
+        return [schema]
+    if scope['mode'] == 'preview':
+        return [tool['schema'] for name in scope['tool_ids']
+                if services.tools.is_read_only(name) and (tool := services.tools.get(name))]
     return [
         schema for schema in _current_schemas(services, scope['agent_id'])
         if schema['function']['name'] in scope['tool_ids']
@@ -133,7 +144,8 @@ def build_graph(checkpointer, services):
         if previous_ids.intersection(c['id'] for c in calls):
             raise ValueError('Tool-call IDs must be unique within a run')
         message = AIMessage(content=result.get('content') or '', tool_calls=[{'id': c['id'], 'name': c['name'], 'args': c['arguments'], 'type': 'tool_call'} for c in calls])
-        trajectory_store.record(state['run_id'], 'agent', agent_id=state['active_agent'], conversation_key=state['conversation_key'], tool_calls=len(calls))
+        if scope['mode'] != 'preview':
+            trajectory_store.record(state['run_id'], 'agent', agent_id=state['active_agent'], conversation_key=state['conversation_key'], tool_calls=len(calls))
         return {'execution_scope': scope, 'messages': [message], 'iteration_count': state['iteration_count'] + 1, 'pending_tool_calls': calls, 'current_tool_call': None}
 
     async def select_call(state):
@@ -167,7 +179,7 @@ def build_graph(checkpointer, services):
                     policy = {'decision': 'require_approval', 'reasons': verdict.reasons, 'policy_version': 'test-adapter'}
         else:
             policy = services.tools.decide(call, context, agent_allowed_tools=allowed_names, calls_used=state['tool_call_count'], max_calls=settings.poseidon_max_tool_calls).model_dump()
-        if scope['mode'] == 'worker' and policy['decision'] == 'require_approval':
+        if scope['mode'] in {'worker', 'preview'} and policy['decision'] == 'require_approval':
             policy = {'decision': 'deny', 'reasons': ['Workers cannot request approval']}
         return {'execution_scope': scope, 'pending_tool_calls': queue, 'current_tool_call': call,
                 'policy_decision': policy, 'approval_status': ''}
@@ -210,16 +222,17 @@ def build_graph(checkpointer, services):
             return _finish_call(state, json.loads(message.content), message=message)
         if state['tool_call_count'] >= settings.poseidon_max_tool_calls:
             return _finish_call(state, {'error': 'tool_call_limit'})
-        previous = services.executions.get(state['run_id'], call)
+        scope = _scope(services, state)
+        durable = scope['mode'] != 'preview'
+        previous = services.executions.get(state['run_id'], call) if durable else None
         if previous and previous['status'] in {'completed', 'failed'}:
             return _finish_call(state, json.loads(previous['result_json']), external_result=external_result)
-        scope = _scope(services, state)
         reserve_worker_call("tool_calls")
         if state.get('approval_status') == 'approved':
             request = services.approvals.park(state['run_id'], call, state)
             services.approvals.consume(request['id'], state['user_id'], call, state['conversation_key'], policy_version=state['policy_decision'].get('policy_version'))
         retryable_read = (scope['mode'] == 'worker' and services.tools.is_read_only(call['name']))
-        if not services.executions.claim(state['run_id'], call) and not retryable_read:
+        if durable and not services.executions.claim(state['run_id'], call) and not retryable_read:
             previous = services.executions.get(state['run_id'], call)
             result = json.loads(previous['result_json']) if previous and previous['result_json'] else {'error': 'execution_uncertain', 'detail': 'An earlier execution has no durable terminal result; it will not be repeated automatically.'}
             return _finish_call(state, result, external_result=external_result if previous and previous['result_json'] else False, uncertain=result.get('error') == 'execution_uncertain')
@@ -236,6 +249,7 @@ def build_graph(checkpointer, services):
                     actor=state['actor'], conversation_key=state['conversation_key'], run_id=state['run_id'],
                     agent_id=state['active_agent'], is_tainted=state['is_tainted'], taint_sources=state['taint_sources'],
                     knowledge_grants=scope['knowledge_grants'], brain_source_ids=scope.get('brain_source_ids'),
+                    is_preview=not durable,
                 )
                 result = await services.tools.execute(call, context, approval_granted=state.get('approval_status') == 'approved')
             result = json.loads(json.dumps(result, default=str))
@@ -247,9 +261,10 @@ def build_graph(checkpointer, services):
             result = ({'error': 'execution_uncertain', 'detail': 'The tool failed after execution began; its outcome is unknown. Check before trying again.'}
                       if uncertain else {'error': type(exc).__name__, 'detail': redact(str(exc))})
         result = redact(result)
-        if not uncertain:
+        if durable and not uncertain:
             services.executions.complete(state['run_id'], call, result)
-        trajectory_store.record(state['run_id'], 'tool_uncertain' if uncertain else 'tool_executed', agent_id=state['active_agent'], conversation_key=state['conversation_key'], tool_name=call['name'], tool_result=result)
+        if durable:
+            trajectory_store.record(state['run_id'], 'tool_uncertain' if uncertain else 'tool_executed', agent_id=state['active_agent'], conversation_key=state['conversation_key'], tool_name=call['name'], tool_result=result)
         return _finish_call(state, result, external_result=external_result and not uncertain, uncertain=uncertain)
 
     def after_tool(state):
@@ -286,6 +301,8 @@ class HarnessRuntime:
 
     async def reconcile_approvals(self):
         for request in self.services.approvals.pending():
+            if request['policy_version'] == 'team-actions-v1':
+                continue
             snapshot = await self.graph.aget_state(self.config(request['run_id']))
             if not snapshot.next or not snapshot.values:
                 self.services.approvals.invalidate(request['approval_id'])
@@ -307,8 +324,8 @@ def get_runtime(runtime=None):
     return resolved
 
 
-def _initial_state(event, run_id, agent_id, services, *, mode='direct', brain_source_ids=None):
-    scope = _new_scope(services, agent_id, mode)
+def _initial_state(event, run_id, agent_id, services, *, mode='direct', brain_source_ids=None, execution_scope=None):
+    scope = execution_scope if execution_scope is not None else _new_scope(services, agent_id, mode)
     if brain_source_ids is not None:
         scope['brain_source_ids'] = list(brain_source_ids)
     if mode in {'worker', 'preview'}:

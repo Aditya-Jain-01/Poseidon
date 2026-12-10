@@ -13,6 +13,22 @@ from app.storage.legacy_json import read_json as _legacy_read_json
 # Compatibility seam for legacy callers/tests. Runtime storage uses SQLite.
 read_json = _legacy_read_json
 from app.security.note_guard import NoteGuard, SuspiciousNoteError
+from app.config import settings
+
+
+def create_approved_team_note(conn, owner_id, action_id, kind, text, due_at):
+    """Insert a local effect inside the caller's approval transaction."""
+    if NoteGuard.inspect(text).verdict == "reject":
+        raise ValueError("Note creation blocked by security policy.")
+    count = conn.execute("SELECT count(*) FROM notes WHERE owner_id=?", (owner_id,)).fetchone()[0]
+    if count >= settings.poseidon_note_max_total:
+        raise ValueError("Notes and reminders storage limit reached.")
+    ident = str(uuid4())
+    conn.execute(
+        "INSERT INTO notes(id,owner_id,kind,text,due_at,source_message_id) VALUES (?,?,?,?,?,?)",
+        (ident, owner_id, kind, text, due_at, action_id),
+    )
+    return {"id": ident, "kind": kind, "text": text, "due_at": due_at}
 
 
 def notes_reminders_read(query: str | None = "", *, owner_id: str = 'local_owner') -> dict[str, Any]:

@@ -128,6 +128,10 @@ MIGRATIONS = ((1, MEMORY_SQL), (2, RUNTIME_SQL), (3, PERSONAL_DATA_SQL), (4, TEL
               )),
               (12, (
                   "ALTER TABLE team_runs ADD COLUMN source_ids_json TEXT",
+              )),
+              (13, (
+                  "ALTER TABLE team_tasks ADD COLUMN started_at REAL",
+                  "ALTER TABLE team_tasks ADD COLUMN finished_at REAL",
               )))
 
 

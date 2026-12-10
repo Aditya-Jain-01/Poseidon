@@ -52,8 +52,7 @@ async def start_team_run(req: TeamRequest, request: Request, actor: ActorContext
     return {"run_id": run_id, "status": runner.store.root(run_id)["status"]}
 
 
-@router.get("/runs/{run_id}/team")
-async def get_team_run(run_id: Identifier, request: Request, actor: ActorContext = Depends(resolve_actor)):
+def _owned_team_run(run_id, request, actor):
     runner = _team_runner(request)
     try:
         root = runner.store.root(run_id)
@@ -61,11 +60,29 @@ async def get_team_run(run_id: Identifier, request: Request, actor: ActorContext
         raise HTTPException(404, "Team run not found.") from exc
     if root["owner_id"] != actor.owner_id:
         raise HTTPException(404, "Team run not found.")
+    return runner, root
+
+
+@router.get("/runs/{run_id}/team")
+async def get_team_run(run_id: Identifier, request: Request, actor: ActorContext = Depends(resolve_actor)):
+    runner, root = _owned_team_run(run_id, request, actor)
+    approval = None
+    if root["status"] == "awaiting_approval":
+        root, approval, _ = runner.actions.snapshot(run_id)
     result = json.loads(root["result_json"]) if root["result_json"] else {}
     changed = bool(result.get("reply") and runner.evidence_changed(run_id))
-    return {"run_id": run_id, "status": "partial" if changed else root["status"],
+    status = "partial" if changed and root["status"] in {"completed", "partial"} else root["status"]
+    return {"run_id": run_id, "status": status,
             "reply": "Previously cited evidence is unavailable." if changed else result.get("reply"),
-            "error": result.get("error"), "children": runner.snapshot_children(run_id)}
+            "error": result.get("error"), "children": runner.snapshot_children(run_id),
+            "approval": approval, "receipts": list(result.get("receipts", {}).values())}
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_team_run(run_id: Identifier, request: Request, actor: ActorContext = Depends(resolve_actor)):
+    runner, _ = _owned_team_run(run_id, request, actor)
+    runner.cancel(run_id)
+    return await get_team_run(run_id, request, actor)
 
 
 @router.get("/runs/{run_id}/trajectory")

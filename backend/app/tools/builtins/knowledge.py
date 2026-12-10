@@ -18,9 +18,12 @@ EXCERPT_CHARS = 1600
 
 
 def _grants(context: ToolExecutionContext) -> tuple[KnowledgeGrants, KnowledgeGrants]:
+    snapshot = KnowledgeGrants.model_validate(context.knowledge_grants)
+    if context.is_preview:
+        return snapshot, snapshot
     profile = soul_store.get_agent(context.agent_id)
     current = profile.get("knowledge_grants", {}) if profile and profile.get("enabled", True) else {}
-    return KnowledgeGrants.model_validate(context.knowledge_grants), KnowledgeGrants.model_validate(current)
+    return snapshot, KnowledgeGrants.model_validate(current)
 
 
 def _excerpt(kind, source_id, excerpt, *, part=None, **freshness):
@@ -52,6 +55,18 @@ def brain_citation_current(context: ToolExecutionContext, source_id: str, conten
         row = conn.execute("SELECT path FROM brain_sources WHERE id=? AND owner_id=? AND content_hash=?",
                            (source_id, context.actor.owner_id, content_hash)).fetchone()
     return bool(row and read_current_source(settings.brain_vault_path, row["path"], content_hash) is not None)
+
+
+def memory_citation_current(context: ToolExecutionContext, kind: str, source_id: str) -> bool:
+    snapshot, current = _grants(context)
+    if kind == "fact" and snapshot.facts and current.facts:
+        query = "SELECT 1 FROM semantic_facts WHERE id=? AND user_id=? AND active=1"
+    elif kind == "episode" and snapshot.episodes and current.episodes:
+        query = "SELECT 1 FROM episodic_events WHERE id=? AND user_id=?"
+    else:
+        return False
+    with connection(settings.poseidon_db_path) as conn:
+        return conn.execute(query, (source_id, context.actor.owner_id)).fetchone() is not None
 
 
 def search_brain(query: str, *, execution_context: ToolExecutionContext) -> dict:

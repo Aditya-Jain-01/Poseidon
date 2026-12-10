@@ -152,7 +152,7 @@ async def chat(req: ChatRequest, request: Request, actor: ActorContext = Depends
 
 
 @router.post("/chat/approve")
-async def approve(req: ApprovalDecisionRequest, actor: ActorContext = Depends(resolve_actor)):
+async def approve(req: ApprovalDecisionRequest, request: Request, actor: ActorContext = Depends(resolve_actor)):
     """Resolve a real pending tool action. Silence never executes the action."""
     audit_service.record_event(
         run_id=req.approval_id,
@@ -164,6 +164,9 @@ async def approve(req: ApprovalDecisionRequest, actor: ActorContext = Depends(re
         payload={'approval_id': req.approval_id, 'decision': req.decision},
     )
     try:
+        team = getattr(request.app.state, "team_runner", None)
+        if team and team.actions.is_team_approval(req.approval_id):
+            return team.actions.resolve(req.approval_id, actor.owner_id, req.decision)
         res = await resume_approval(req.approval_id, req.decision, owner_id=actor.owner_id)
         audit_service.record_event(
             run_id=res.get('run_id', req.approval_id),
