@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Improvement roadmap | Poseidon</title><style>
+:root{color-scheme:light;--ink:#182934;--muted:#425866;--accent:#005b61;--line:#ccd9de;--paper:#fff;--wash:#eff6f6}
+*{box-sizing:border-box}body{margin:0;background:var(--wash);color:var(--ink);font:16px/1.65 system-ui,sans-serif}
+header{background:#10343e;color:white;padding:1rem max(1.2rem,calc((100vw - 1180px)/2))}
+header strong{font-size:1.2rem}nav{display:flex;flex-wrap:wrap;gap:.45rem 1rem;margin-top:.5rem}
+header a{color:white}nav [aria-current]{font-weight:750;text-decoration-thickness:3px}
+main{max-width:1180px;margin:1.5rem auto;padding:clamp(1rem,4vw,3rem);background:var(--paper);border:1px solid var(--line);border-radius:1rem}
+h1,h2,h3{line-height:1.22}h1{font-size:clamp(2rem,5vw,3.4rem);letter-spacing:-.045em;margin-top:.3rem}
+h2{margin-top:2.25rem}p,ul,ol{max-width:84ch}a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+.summary{border-left:4px solid var(--accent);background:var(--wash);padding:1rem 1.2rem;margin-bottom:1.5rem}.summary p{margin:.3rem 0}
+.table-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:.55rem}table{width:100%;min-width:690px;border-collapse:collapse;font-size:.92rem}
+th,td{padding:.8rem;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}th{background:#e3eff0}tr:nth-child(even){background:#f6fafb}
+pre{white-space:pre-wrap;background:var(--wash);padding:1rem;border-radius:.5rem}.mermaid{overflow-x:auto;text-align:center}
+footer{margin-top:2.5rem;border-top:1px solid var(--line);padding-top:1rem;color:var(--muted)}
+@media print{header,footer{display:none}main{border:0;margin:0;padding:0}table{min-width:0}tr{break-inside:avoid}}
+</style></head><body><header><strong>Poseidon engineering review</strong><nav aria-label="Audit documents"><a href="engineering-audit.html">Engineering audit</a><a href="architecture-guide.html">Architecture guide</a><a href="improvement-roadmap.html" aria-current="page">Improvement roadmap</a><a href="interview-preparation.html">Interview preparation</a><a href="adr/backend-audit.html">Decision records</a></nav></header><main><h1>Improvement roadmap</h1><aside class="summary"><strong>What counts as done?</strong><p>Each row pairs one change with an observable test. Begin with the restart history regression and check that active and fresh readers return the same ordered steps.</p></aside>
+<p>Proposals awaiting approval. See the <a href="engineering-audit.html">finding register</a> for evidence, trade-offs, effort and severity. Each row is a separately reviewable change.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable reference table"><table>
+<thead>
+<tr>
+<th>Order</th>
+<th>Priority</th>
+<th>Scope</th>
+<th>Acceptance check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>P1 A1</td>
+<td>Fix incomplete restart history</td>
+<td>Record A, recreate the store, record B, then get the run through the active instance and a fresh instance. Both return A then B once.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>P1 A2</td>
+<td>Make durable event ordering atomic and persistence failures visible</td>
+<td>Two concurrent recorders retain both events. An injected storage error produces a diagnostic without private payloads.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>P1 A3</td>
+<td>Keep recovery alive across transient scan failures</td>
+<td>Fail one unfinished-root scan, restore SQLite and observe eventual processing with bounded retry and clean shutdown.</td>
+</tr>
+<tr>
+<td>4</td>
+<td>P1 A4</td>
+<td>Define audit payload and retention contract</td>
+<td>Synthetic sensitive prose is absent from default audit rows and gateway output. Operator still sees cause, status and run ID.</td>
+</tr>
+<tr>
+<td>5</td>
+<td>P2 A8</td>
+<td>Decide direct-chat retry contract</td>
+<td>Replay one client ID after a lost response. Observe one run and one turn; conflicting input gets an explicit response.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>P2 A7</td>
+<td>Capture comparable live evaluation evidence</td>
+<td>Same model, granted sources and prompt for paired cases. Human checks conflicting citations; absent usage remains unknown.</td>
+</tr>
+<tr>
+<td>7</td>
+<td>P2 A5</td>
+<td>Benchmark Brain search</td>
+<td>Record recall, p50/p95 and peak allocation on synthetic corpora at three sizes; compare against FTS-only.</td>
+</tr>
+<tr>
+<td>8</td>
+<td>P2 A6</td>
+<td>Reproducible environment</td>
+<td>Fresh install resolves the tested dependency set and resumes a checkpoint fixture.</td>
+</tr>
+<tr>
+<td>Later</td>
+<td>P3</td>
+<td>Broader storage or execution infrastructure</td>
+<td>Revisit when measured contention, multiple hosts or untrusted plugins change deployment requirements.</td>
+</tr>
+</tbody>
+</table></div>
+<p>P0 is reserved for established critical correctness or security defects. Current evidence supports starting at P1. For each approved item, explain the failure and alternatives, settle the invariant with the owner, add a failing behavioral check, make the smallest fix, verify, and record the accepted decision in adr/.</p>
+<footer><a href="improvement-roadmap.md">Markdown source</a></footer></main></body></html>

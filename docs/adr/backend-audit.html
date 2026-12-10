@@ -1,0 +1,90 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Decision records | Poseidon</title><style>
+:root{color-scheme:light;--ink:#182934;--muted:#425866;--accent:#005b61;--line:#ccd9de;--paper:#fff;--wash:#eff6f6}
+*{box-sizing:border-box}body{margin:0;background:var(--wash);color:var(--ink);font:16px/1.65 system-ui,sans-serif}
+header{background:#10343e;color:white;padding:1rem max(1.2rem,calc((100vw - 1180px)/2))}
+header strong{font-size:1.2rem}nav{display:flex;flex-wrap:wrap;gap:.45rem 1rem;margin-top:.5rem}
+header a{color:white}nav [aria-current]{font-weight:750;text-decoration-thickness:3px}
+main{max-width:1180px;margin:1.5rem auto;padding:clamp(1rem,4vw,3rem);background:var(--paper);border:1px solid var(--line);border-radius:1rem}
+h1,h2,h3{line-height:1.22}h1{font-size:clamp(2rem,5vw,3.4rem);letter-spacing:-.045em;margin-top:.3rem}
+h2{margin-top:2.25rem}p,ul,ol{max-width:84ch}a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+.summary{border-left:4px solid var(--accent);background:var(--wash);padding:1rem 1.2rem;margin-bottom:1.5rem}.summary p{margin:.3rem 0}
+.table-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:.55rem}table{width:100%;min-width:690px;border-collapse:collapse;font-size:.92rem}
+th,td{padding:.8rem;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}th{background:#e3eff0}tr:nth-child(even){background:#f6fafb}
+pre{white-space:pre-wrap;background:var(--wash);padding:1rem;border-radius:.5rem}.mermaid{overflow-x:auto;text-align:center}
+footer{margin-top:2.5rem;border-top:1px solid var(--line);padding-top:1rem;color:var(--muted)}
+@media print{header,footer{display:none}main{border:0;margin:0;padding:0}table{min-width:0}tr{break-inside:avoid}}
+</style></head><body><header><strong>Poseidon engineering review</strong><nav aria-label="Audit documents"><a href="../engineering-audit.html">Engineering audit</a><a href="../architecture-guide.html">Architecture guide</a><a href="../improvement-roadmap.html">Improvement roadmap</a><a href="../interview-preparation.html">Interview preparation</a><a href="../adr/backend-audit.html" aria-current="page">Decision records</a></nav></header><main><h1>Backend architecture decision review</h1><aside class="summary"><strong>How do I defend a choice?</strong><p>For each decision, explain the current constraint, the guarantee it buys, and the condition that would make you revisit it. The dispositions are proposals from the audit.</p></aside>
+<p>Status: retrospective assessment, proposed dispositions, pending owner review. The README documents the personal-deployment and local-calendar boundaries. Tests and code establish behavior. Motivations and scale thresholds below are reviewer inferences unless explicitly attributed. None of these recommendations constitutes an accepted change. <a href="../../README.md">README</a></p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable reference table"><table>
+<thead>
+<tr>
+<th>Decision and implementation</th>
+<th>Inferred reason and fit today</th>
+<th>Alternative, trade-off and scale trigger</th>
+<th>Disposition and interview explanation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FastAPI and lifespan-managed resources. <a href="../../backend/app/main.py">main.py</a></td>
+<td>HTTP validation, dependency injection and async provider I/O share one process. Good fit for a local web client.</td>
+<td>A synchronous service simplifies blocking libraries but ties up workers during inference. Additional web workers duplicate schedulers and caches.</td>
+<td>Retain. “I would separate worker ownership before increasing process count.”</td>
+</tr>
+<tr>
+<td>Explicit StateGraph with conditional tool selection, approval and resume. <a href="../../backend/app/runtime/graph.py">graph.py</a></td>
+<td>Control over exactly when grants and budgets apply justifies framework complexity for effectful runs.</td>
+<td>A plain loop is easier to debug for answer-only calls; a higher-level agent removes boilerplate but still needs policy hooks. More concurrent runs stress state I/O.</td>
+<td>Retain for interactive tools. “I can point to the transition where a proposed action becomes executable.”</td>
+</tr>
+<tr>
+<td>SQLite WAL, foreign keys and busy timeout. <a href="../../backend/app/storage/connection.py">connection.py</a></td>
+<td>Low operational cost and transactional local receipts suit one installation.</td>
+<td>Postgres allows shared coordination and concurrent writers at deployment cost. WAL still serializes writers. Measure lock waits first.</td>
+<td>Retain. “My reason to migrate would be measured contention or multiple hosts.”</td>
+</tr>
+<tr>
+<td>Separate graph checkpoints and business records. <a href="../../backend/app/main.py">startup</a> · <a href="../../backend/app/storage/migrations.py">migrations</a></td>
+<td>Resume execution and answer business queries independently.</td>
+<td>One event log can reconstruct both but requires projections, versioning and replay semantics. Separate stores leave crash windows.</td>
+<td>Retain, test interruption boundaries. “A checkpoint tells me where execution stopped; a receipt tells me what committed.”</td>
+</tr>
+<tr>
+<td>Explicit human approvals and local receipts. <a href="../../backend/app/orchestration/actions.py">TeamActions.resolve</a></td>
+<td>Bind a human decision to specific work and reconcile replays.</td>
+<td>Blanket write permission is simpler but expands authority. External effects need provider idempotency keys or reconciliation.</td>
+<td>Retain. “Atomicity covers the local database effect; a future network write changes the guarantee.”</td>
+</tr>
+<tr>
+<td>Registry and per-agent grants. <a href="../../backend/app/tools/access.py">ToolAccess</a> · <a href="../../backend/app/tools/registry.py">registry</a></td>
+<td>One catalog connects builder, model schemas and runtime policy.</td>
+<td>Hardcoded agent functions are cheap for a tiny catalog and drift as agents multiply. Generic discovery adds schema tokens and trust risks.</td>
+<td>Retain narrow tools. “Hiding a tool helps selection; authorization is checked again when it runs.”</td>
+</tr>
+<tr>
+<td>Local embeddings with hybrid retrieval. <a href="../../backend/app/brain/retrieval.py">search_passages</a></td>
+<td>Lexical matches recover identifiers; semantic matches recover paraphrases. Local execution limits external data movement.</td>
+<td>FTS-only is a cheap baseline. ANN can reduce latency but complicates filtering and recall.</td>
+<td>Measure before replacing. “I would compare retrieval against labeled sources at several vault sizes.”</td>
+</tr>
+<tr>
+<td>Working, semantic, episodic and procedural memory. <a href="../../backend/app/memory/memory_engine.py">MemoryEngine</a></td>
+<td>Each provides different evidence and lifetime. Hydration can also increase prompt cost and propagate stale information.</td>
+<td>Recent history plus explicit retrieval uses fewer implicit inputs but loses personalization. Larger collections need scoped ranking and retention controls.</td>
+<td>Improve through ablation. “I would remove each source in turn and compare correctness, unsupported claims and tokens.”</td>
+</tr>
+<tr>
+<td>Durable child tasks plus in-process supervisor. <a href="../../backend/app/orchestration/supervisor.py">TeamRunner</a> · <a href="../../backend/app/orchestration/store.py">TeamStore</a></td>
+<td>Isolation, budget ownership and restartability without a queue service.</td>
+<td>Single-agent baseline costs fewer calls. An external queue helps multi-host scheduling but still needs durable claims and replay protection.</td>
+<td>Keep opt-in. “I can defend the safety boundary now; I need paired results to defend the quality gain.”</td>
+</tr>
+<tr>
+<td>One operator identity for trusted transports. <a href="../../backend/app/security/identity.py">resolve_actor</a></td>
+<td>The documented personal deployment has one data owner.</td>
+<td>User sessions and tenant-scoped keys increase complexity and are required before shared hosting. A proxy changes the meaning of a loopback peer.</td>
+<td>Retain with explicit deployment assumptions. “Authentication here identifies access to a personal instance.”</td>
+</tr>
+</tbody>
+</table></div>
+<footer><a href="backend-audit.md">Markdown source</a></footer></main></body></html>

@@ -1,0 +1,92 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Engineering audit | Poseidon</title><style>
+:root{color-scheme:light;--ink:#182934;--muted:#425866;--accent:#005b61;--line:#ccd9de;--paper:#fff;--wash:#eff6f6}
+*{box-sizing:border-box}body{margin:0;background:var(--wash);color:var(--ink);font:16px/1.65 system-ui,sans-serif}
+header{background:#10343e;color:white;padding:1rem max(1.2rem,calc((100vw - 1180px)/2))}
+header strong{font-size:1.2rem}nav{display:flex;flex-wrap:wrap;gap:.45rem 1rem;margin-top:.5rem}
+header a{color:white}nav [aria-current]{font-weight:750;text-decoration-thickness:3px}
+main{max-width:1180px;margin:1.5rem auto;padding:clamp(1rem,4vw,3rem);background:var(--paper);border:1px solid var(--line);border-radius:1rem}
+h1,h2,h3{line-height:1.22}h1{font-size:clamp(2rem,5vw,3.4rem);letter-spacing:-.045em;margin-top:.3rem}
+h2{margin-top:2.25rem}p,ul,ol{max-width:84ch}a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+.summary{border-left:4px solid var(--accent);background:var(--wash);padding:1rem 1.2rem;margin-bottom:1.5rem}.summary p{margin:.3rem 0}
+.table-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:.55rem}table{width:100%;min-width:690px;border-collapse:collapse;font-size:.92rem}
+th,td{padding:.8rem;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}th{background:#e3eff0}tr:nth-child(even){background:#f6fafb}
+pre{white-space:pre-wrap;background:var(--wash);padding:1rem;border-radius:.5rem}.mermaid{overflow-x:auto;text-align:center}
+footer{margin-top:2.5rem;border-top:1px solid var(--line);padding-top:1rem;color:var(--muted)}
+@media print{header,footer{display:none}main{border:0;margin:0;padding:0}table{min-width:0}tr{break-inside:avoid}}
+</style></head><body><header><strong>Poseidon engineering review</strong><nav aria-label="Audit documents"><a href="engineering-audit.html" aria-current="page">Engineering audit</a><a href="architecture-guide.html">Architecture guide</a><a href="improvement-roadmap.html">Improvement roadmap</a><a href="interview-preparation.html">Interview preparation</a><a href="adr/backend-audit.html">Decision records</a></nav></header><main><h1>Engineering audit</h1><aside class="summary"><strong>What should I fix first?</strong><p>Start with the reproduced inspector bug. SQLite still holds the old steps, but the active process shows only the steps it recorded after restart. The findings table distinguishes observed behavior from risks inferred from code.</p></aside>
+<h2>Executive summary</h2>
+<p>Keep the modular monolith for the personal deployment. The best-supported engineering decision is coupling a local approved effect to its durable receipt. The most useful first fix is a reproduced observability bug during restart. The largest unresolved product question is whether team mode improves grounded answers enough to justify its extra calls. <a href="architecture-guide.html">Architecture and traces</a> · <a href="adr/backend-audit.html">Decision review</a> · <a href="improvement-roadmap.html">Prioritized work</a> · <a href="interview-preparation.html">Interview practice</a></p>
+<h2>Evidence and strengths</h2>
+<p>Read-only review of the working checkout, source, schema, installed packages, tests and ledger. Installed FastAPI 0.143.2, LangGraph 1.2.15 and langchain-core 1.6.10 were inspected through package metadata. Only the trajectory probe below was executed for this audit. The ledger records a previous full run of 254 backend tests and an intermittent owner-store guard failure. Live provider quality, throughput, external security posture and crash timing are unverified. <a href="state.md">Prior verification</a> · <a href="../backend/tests/conftest.py">Test isolation</a></p>
+<ul>
+<li>Explicit graph states make approval and denial inspectable. Current-grant checks complement advertised schemas, and worker calls have narrower authority. A model's selection alone cannot grant a permission. <a href="../backend/app/runtime/graph.py">Graph</a> · <a href="../backend/tests/test_knowledge_worker.py">Worker tests</a></li>
+<li>SQLite constraints express business invariants. The same local transaction can protect an approved reminder and its receipt, a guarantee that would require reconciliation across a network API. <a href="../backend/app/storage/migrations.py">Schema</a> · <a href="../backend/tests/test_team_approvals.py">Approval tests</a></li>
+<li>Owner filters and source-version checks are applied at retrieval and again at delivery. The graph checkpoint, business receipt and completed conversation turn answer different questions. <a href="../backend/app/orchestration/service.py">Delivery</a> · <a href="../backend/tests/test_knowledge_retrieval.py">Scoped retrieval tests</a></li>
+</ul>
+<h2>Findings</h2>
+<p>Effort is relative to one local backend and includes regression coverage. The roadmap gives the acceptance test for each item.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable reference table"><table>
+<thead>
+<tr>
+<th>ID / priority / evidence</th>
+<th>Implementation evidence and consequence</th>
+<th>Proposed solution and alternative</th>
+<th>Effort / learning and interview value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A1 P1 confirmed bug, runtime</td>
+<td>TrajectoryStore.record appended to an empty process cache after restart. get preferred that cache. Two store instances against disposable SQLite produced warm history “after” and cold history “before, after”. The inspector loses the earlier context until a cold read. <a href="../backend/app/runtime/trajectory.py">TrajectoryStore</a></td>
+<td>Read persisted history when SQLite is active. Alternatively hydrate before append and define invalidation.</td>
+<td>Small. Distinguish durable truth from a partial cache.</td>
+</tr>
+<tr>
+<td>A2 P1 reliability risk, code</td>
+<td>TrajectoryStore.record uses count then INSERT OR REPLACE and swallows persistence exceptions. Concurrent recorders can select the same index. The process list can mask a lost durable write. No concurrent loss measured. <a href="../backend/app/runtime/trajectory.py">Recorder</a></td>
+<td>Allocate event order atomically and surface persistence failures. Alternative: serialize local appends while single-process deployment is enforced.</td>
+<td>Medium. Explain atomic allocation versus uniqueness alone.</td>
+</tr>
+<tr>
+<td>A3 P1 recovery risk, code</td>
+<td>TeamRunner._recover loops over unfinished roots without a recovery-loop exception boundary. A transient database error can end the scanner. _jobs prevents duplicate scheduling only inside one process. <a href="../backend/app/orchestration/supervisor.py">Supervisor</a></td>
+<td>Retry transient scan errors with bounded backoff and a visible health signal. If adding processes, add a root claim first. Alternative: supervised external worker.</td>
+<td>Small for scanner, larger for shared ownership. Explain liveness versus idempotence.</td>
+</tr>
+<tr>
+<td>A4 P1 privacy risk, code</td>
+<td>chat supplies input and reply text to AuditService.record_event. Scrubbing and size limits retain ordinary sensitive prose. Actual private disclosure was not observed. <a href="../backend/app/api/chat.py">Chat</a> · <a href="../backend/app/security/audit.py">Audit</a></td>
+<td>Default to metadata and document retention. Alternative: explicit local diagnostic capture with expiry. Inspect checkpoints and memory independently.</td>
+<td>Medium. Discuss why secret redaction and data minimization solve different problems.</td>
+</tr>
+<tr>
+<td>A5 P2 scaling risk, code</td>
+<td>search_passages fetches every eligible embedding and unpacks each in Python. FTS top-40 limits lexical candidates only. Latency and allocation grow with eligible chunks. <a href="../backend/app/brain/retrieval.py">Retrieval</a></td>
+<td>Measure recall, peak memory and latency over a corpus-size sweep. If justified, indexed scoped nearest-neighbor retrieval. Alternative: retain exact scoring for small vaults.</td>
+<td>Small benchmark, medium change. Defend retrieval quality against speed.</td>
+</tr>
+<tr>
+<td>A6 P2 maintainability, code</td>
+<td>Root requirements and backend project metadata duplicate runtime dependencies, many with open lower bounds. Installation can drift across machines. <a href="../requirements.txt">Requirements</a> · <a href="../backend/pyproject.toml">Package</a></td>
+<td>Generate a reproducible application environment from one manifest; smoke-test migrations and checkpoint resume. Alternative: publish a tested constraints file.</td>
+<td>Small. Separate package compatibility from deployment reproducibility.</td>
+</tr>
+<tr>
+<td>A7 P2 evaluation gap, code and ledger</td>
+<td>Release evaluator consumes recorded observations and supplied measurement metadata. Provider adapter returns content, calls, agent and model without token usage. Reviewed matched live comparisons are outstanding. <a href="../backend/app/evals/runner.py">Runner</a> · <a href="../backend/app/agents/qa_agent.py">Adapter</a></td>
+<td>Capture provider-reported usage when present, preserve unknowns, and collect paired reviewed runs. Alternative: time and count calls first.</td>
+<td>Medium. Distinguish deterministic authority tests from answer-quality evaluation.</td>
+</tr>
+<tr>
+<td>A8 P2 retry semantics, code</td>
+<td>Direct chat assigns a fresh UUID per POST. Team admission has a caller request ID. A lost direct response can turn a retry into another run and completed turn. <a href="../backend/app/api/chat.py">Chat</a> · <a href="../backend/app/api/runs.py">Team admission</a></td>
+<td>Decide whether direct clients need replay. If so, bind optional request ID to owner, input and result. Alternative: document distinct-turn semantics.</td>
+<td>Medium. Separate transport retry from deliberate repeated questions.</td>
+</tr>
+</tbody>
+</table></div>
+<h2>Scope judgments</h2>
+<p>No P0 incident established. Single-owner identity and in-process built-ins fit trusted personal deployment. A remote multi-tenant deployment would require distinct principals, resource authorization and stronger execution isolation. Prompt-injection heuristics and taint flags are useful signals; authority should still be enforced at execution. <a href="../backend/app/security/identity.py">Identity</a> · <a href="../backend/app/runtime/graph.py">Tool policy and execution</a></p>
+<p>The graph combines model dispatch, scope intersection, approval and execution. Those concerns interact, so splitting purely by file size could make the policy harder to follow. Prefer an extraction when two callers must enforce the same invariant. Legacy definition types in definitions.py are candidates for a caller and migration inventory before deletion. No dead path was proven by this review. Python SQLite calls in async orchestration can block the event loop under contention; measure before introducing a service boundary. <a href="../backend/app/agents/definitions.py">Definitions</a> · <a href="../backend/app/storage/connection.py">DB connection</a> · <a href="../backend/app/orchestration/supervisor.py">Supervisor</a></p>
+<p>Skill evidence: Agents Best Practices local v1.18.0 (upstream revision lookup unavailable), LangChain Architecture, LangChain Build Agent, Matt Pocock Codebase Design and Superpowers verification. Understand Anything onboarding expects a generated knowledge graph; neither supported graph path exists in Poseidon. Source tracing supplied the map. Framework reference: <a href="https://docs.langchain.com/oss/python/langgraph/persistence">LangGraph persistence</a>.</p>
+<footer><a href="engineering-audit.md">Markdown source</a></footer></main></body></html>

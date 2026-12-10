@@ -42,12 +42,9 @@ README_STUDY.md
 /interview-prep/
 pytest.ini
 skills-lock.json
-docs
-!/docs/
-/docs/*
-!/docs/team-spec.md
 openspec
 superpowers
+!/docs/superpowers/
 
 
 # Runtime user memory, notes, and dynamic skills
@@ -68,5 +65,3 @@ memory-store/brain/
 backend/evals/*report*.json
 backend/evals/*observed*.jsonl
 /eval-test-tmp/
-
-/docs
