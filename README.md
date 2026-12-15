@@ -13,7 +13,7 @@ The backend uses FastAPI, LangGraph, and SQLite. The frontend uses React and Vit
 - **Brain.** A local Obsidian-compatible vault stores raw Markdown or text notes and generated topic pages. Poseidon can scan sources, show a source-to-topic graph, answer questions with source excerpts, and check for stale or broken links.
 - **Telegram.** An allowlisted bot can handle conversations and Brain commands through polling or a webhook. Update receipts support retries and duplicate detection.
 
-Poseidon runs as a personal deployment. The calendar is a **local record store**; Google Calendar, Meet, WhatsApp, coding sandboxes, and external coding agents are not integrated.
+Poseidon runs as a personal deployment. The built-in calendar is a **local record store**. An optional Composio connector reads and creates Google Calendar events after approval; Meet, WhatsApp, coding sandboxes, and external coding agents are not integrated.
 
 ## How a request moves through the system
 
@@ -95,6 +95,52 @@ The default embedding model is `all-MiniLM-L6-v2` (384 dimensions). `setup.ps1` 
 ### Telegram
 
 Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`, and `TELEGRAM_POLLING_ENABLED=true` in `.env`, then restart the backend. An empty allowlist denies all senders. Telegram supports `/brain add Title | source text`, `/brain ask question`, `/brain scan`, and `/brain lint`. Webhook use additionally requires `TELEGRAM_WEBHOOK_SECRET`.
+
+## Google Calendar through Composio
+
+Keep `COMPOSIO_API_KEY` in the root `.env`, then run:
+
+```powershell
+.\.venv\Scripts\python.exe backend/scripts/composio_calendar_setup.py --connect
+```
+
+Open the printed link and authorize Google Calendar. For a new auth config, setup requests
+`calendar.events.readonly` by default. If Google's managed app blocks that custom scope,
+run the same command with `--standard-scopes` only after agreeing to Composio's
+broader standard Google Calendar permissions. New connections allow only reading
+events until creation is explicitly enabled as described below.
+Setup saves the connected account ID and Composio user ID
+in `.env`, and keeps Google credentials at Composio. Restart the backend after
+connecting. Check with `--status` or `GET /settings/integrations/google-calendar`.
+The status endpoint checks account ownership, toolkit and active authorization;
+a successful chat lookup additionally verifies event access.
+
+In the Agents editor, grant Poseidon **Read Google Calendar**. Ask, for example:
+“Read my Google Calendar for December 14, 2026 in Asia/Kolkata, from midnight to
+midnight the next day.” Approve the displayed lookup in chat. The model must use
+timezone-qualified timestamps; the connector reads only the configured primary
+calendar, at most 20 events in a window up to 31 days. A truncated result says so;
+narrow the window for more detail. Deletion and automatic sync are not implemented.
+Previews cannot contact Google Calendar.
+
+To enable creation on an account with Google Calendar write permission, run
+`.venv/Scripts/python.exe backend/scripts/composio_calendar_setup.py --enable-create`
+and grant the agent **Create Google Calendar event**. Restart after code updates.
+Creation requires a title, start and end with explicit timezone offsets, and
+approval of those exact arguments in chat. The initial implementation supports
+single timed events on the primary calendar, up to seven days long, without
+attendees, invitations or Meet links. Declining approval makes no remote call.
+The runtime does not automatically repeat a timed-out or unconfirmed creation;
+check the calendar before submitting another request to avoid duplicates.
+
+Qwen can keep running locally through Ollama. Calendar tool arguments and results
+travel through Composio over the internet; results are passed back to the configured
+answer model. External results retain the runtime's taint handling and each lookup
+requires approval. Arbitrary MCP/plugin execution remains disabled. The adapter
+uses the existing HTTP client dependency with the reviewed toolkit version pinned
+by `COMPOSIO_GOOGLE_CALENDAR_VERSION`.
+
+Reference: [Composio Google Calendar toolkit](https://docs.composio.dev/toolkits/googlecalendar).
 
 ## Repository map
 

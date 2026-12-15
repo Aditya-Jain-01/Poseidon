@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     nvidia_api_key: str = Field(default="", description="NVIDIA NIM API key")
     kraken_api_key: str = Field(default="", description="Kraken / OpenAI subscription API key")
     poseidon_api_key: str = Field(default="", description="Direct Poseidon fallback API key")
+    composio_api_key: str = Field(default="", repr=False)
+    composio_google_calendar_account_id: str = ""
+    composio_user_id: str = "local_owner"
+    composio_google_calendar_version: str = "20261207_00"
     poseidon_model: str = Field("nvidia/nemotron-3-ultra-550b-a55b", description="Default fallback model identifier")
     poseidon_base_url: str = Field("https://integrate.api.nvidia.com/v1", description="Default fallback OpenAI-compatible base URL")
 

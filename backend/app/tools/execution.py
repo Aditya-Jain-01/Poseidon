@@ -9,7 +9,7 @@ from app.models import ToolCall, ToolExecutionContext
 from app.security.secrets import redact
 from app.security.sandbox import ExecutionGuard
 from app.security.guardrails import guardrail_store
-from app.tools.registry import get_tool
+from app.tools.registry import get_tool, is_reviewed_calendar_bridge
 
 
 class ToolExecutionService:
@@ -24,7 +24,7 @@ class ToolExecutionService:
         tool = get_tool(call.name)
         if tool is None:
             raise ValueError("Unknown tool")
-        if tool['trusted_provenance'] != 'built_in':
+        if tool['trusted_provenance'] != 'built_in' and not is_reviewed_calendar_bridge(tool):
             raise PermissionError('External handlers are disabled until isolated execution is available')
         if tool['base_tier'] == 'approval_required' and not approval_granted:
             raise PermissionError('This tool requires an approved execution')

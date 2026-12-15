@@ -17,6 +17,7 @@ from app.api.assignments import router as assignments_router
 from app.channels.telegram import router as telegram_router, poller as telegram_poller
 from app.api.memory import router as memory_router
 from app.api.agents import router as agents_router
+from app.api.integrations import router as integrations_router
 from app.api.brain import router as brain_router
 from app.api.runs import router as trajectory_router
 from app.storage.migrations import apply_migrations
@@ -106,6 +107,7 @@ app.include_router(web_router, dependencies=[Depends(resolve_actor)])
 app.include_router(telegram_router)
 app.include_router(memory_router, dependencies=[Depends(resolve_actor)])
 app.include_router(agents_router, dependencies=[Depends(resolve_actor)])
+app.include_router(integrations_router)
 app.include_router(assignments_router)
 app.include_router(brain_router)
 app.include_router(trajectory_router, dependencies=[Depends(resolve_actor)])

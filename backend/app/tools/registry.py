@@ -11,6 +11,7 @@ from app.agents.profiles import soul_store
 from app.models import RESERVED_ARGUMENTS
 from app.security.sandbox import ExecutionGuard
 from app.tools.builtins import calendar, crm, knowledge, notes_reminders, skill_manage
+from app.tools.composio_calendar import google_calendar_events, google_calendar_create
 
 
 def _schema(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -69,6 +70,46 @@ for handler, description in (
         }, ["query"]),
     }
 
+BASE_TOOL_REGISTRY['google_calendar_events'] = {
+    'name': 'google_calendar_events', 'description': 'Read events from your connected Google Calendar.',
+    'tier': 'approval_required', 'base_tier': 'approval_required', 'has_side_effects': False,
+    'timeout_seconds': 35, 'trusted_provenance': 'external', 'allowed_agents': ['*'],
+    'handler': google_calendar_events,
+    'schema': _schema('google_calendar_events',
+        'Read up to 20 events from the connected primary Google Calendar. Requires approval. '
+        'Use explicit date-times with timezone offsets; maximum window is 31 days. '
+        'This reads Google Calendar, not local calendar records. Never invent events.',
+        {'time_min': {'type': 'string', 'description': 'Start of window, e.g. 2026-12-14T00:00:00+05:30'},
+         'time_max': {'type': 'string', 'description': 'Exclusive end of window with timezone offset'}},
+        ['time_min', 'time_max']),
+}
+
+
+BASE_TOOL_REGISTRY['google_calendar_create'] = {
+    'name': 'google_calendar_create', 'description': 'Create a Google Calendar event after approval.',
+    'tier': 'approval_required', 'base_tier': 'approval_required', 'has_side_effects': True,
+    'timeout_seconds': 35, 'trusted_provenance': 'external', 'allowed_agents': ['*'],
+    'handler': google_calendar_create,
+    'schema': _schema('google_calendar_create',
+        'Create one timed event on the connected primary Google Calendar after approval. '
+        'Use exact timezone-qualified start/end timestamps. No attendees, invitations, recurrence or Meet link. '
+        'Never retry an uncertain creation without checking the calendar.',
+        {'title': {'type': 'string'}, 'starts_at': {'type': 'string', 'description': 'RFC3339 with timezone offset'},
+         'ends_at': {'type': 'string', 'description': 'RFC3339 with timezone offset'}},
+        ['title', 'starts_at', 'ends_at']),
+}
+
+
+def is_reviewed_calendar_bridge(tool):
+    """Allow only this reviewed fixed HTTP handler, never arbitrary plugins."""
+    expected = {'google_calendar_events': (google_calendar_events, False),
+                'google_calendar_create': (google_calendar_create, True)}.get((tool or {}).get('name'))
+    return bool(tool and expected and tool.get('handler') is expected[0]
+                and tool.get('trusted_provenance') == 'external'
+                and tool.get('base_tier') == 'approval_required'
+                and tool.get('has_side_effects') is expected[1])
+
+
 _REQUIRED_FIELDS = {"name", "description", "schema", "base_tier", "has_side_effects", "timeout_seconds", "trusted_provenance", "allowed_agents", "handler"}
 
 # Presentation metadata is kept separate from executable tool definitions.
@@ -81,12 +122,13 @@ _TOOL_LABELS = {
     "notes_reminders_delete": "Delete note or reminder",
     "calendar_read": "Read local calendar",
     "calendar_create": "Create local event",
+    "google_calendar_events": "Read Google Calendar",
+    "google_calendar_create": "Create Google Calendar event",
     "skill_manage_read": "List skills",
     "skill_manage_write": "Create skill",
 }
 
 _UNAVAILABLE_CONNECTORS = (
-    {"id": "google_calendar_events", "label": "Google Calendar", "description": "Google Calendar connector is not installed.", "prerequisites": ["Implement and connect Google Calendar"]},
     {"id": "slack_messages", "label": "Slack", "description": "Slack connector is not installed.", "prerequisites": ["Implement and connect Slack"]},
 )
 
@@ -108,7 +150,7 @@ def validate_registry(registry: dict[str, dict[str, Any]] | None = None) -> None
 
 
 def get_all_tools() -> dict[str, dict[str, Any]]:
-    """Expose reviewed built-ins while external handler isolation is unfinished."""
+    """Expose reviewed built-ins and the fixed Calendar HTTP bridge."""
     tools = dict(BASE_TOOL_REGISTRY)
     validate_registry(tools)
     return tools
@@ -117,14 +159,13 @@ def get_all_tools() -> dict[str, dict[str, Any]]:
 def tool_catalog() -> list[dict[str, Any]]:
     """Describe real tools and known missing connectors without granting them.
 
-    A tool is marked read-only only when its reviewed metadata explicitly says
-    it has no side effects, is built in, and has the automatic base tier.
-    Everything else is conservatively classified as a write capability.
+    Read-only means reviewed built-ins with no side effects and automatic tier,
+    or the fixed Calendar lookup (which still requires operator approval).
     """
     catalog = []
     for name, tool in get_all_tools().items():
-        available = tool["trusted_provenance"] == "built_in" and callable(tool["handler"])
-        read_only = available and tool["has_side_effects"] is False and tool["base_tier"] == "auto"
+        available = (tool["trusted_provenance"] == "built_in" and callable(tool["handler"])) or is_reviewed_calendar_bridge(tool)
+        read_only = available and tool["has_side_effects"] is False and (tool["base_tier"] == "auto" or is_reviewed_calendar_bridge(tool))
         catalog.append({
             "id": name,
             "label": _TOOL_LABELS.get(name, name.replace("_", " ").capitalize()),

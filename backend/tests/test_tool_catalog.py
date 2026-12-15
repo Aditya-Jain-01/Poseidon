@@ -13,12 +13,13 @@ def test_catalog_classifies_real_tools_and_marks_connectors_unavailable():
     assert catalog["calendar_read"]["available"] is True
     assert catalog["calendar_create"]["access"] == "write"
     assert catalog["calendar_create"]["available"] is True
-    assert catalog["google_calendar_events"]["available"] is False
-    assert catalog["google_calendar_events"]["prerequisites"]
+    assert catalog["google_calendar_events"]["available"] is True
+    assert catalog["google_calendar_events"]["access"] == 'read'
+    assert catalog["google_calendar_events"]["approval_tier"] == 'approval_required'
     assert catalog["slack_messages"]["available"] is False
 
 
-@pytest.mark.parametrize("tool_id", ["invented_tool", "google_calendar_events", "slack_messages", "*"])
+@pytest.mark.parametrize("tool_id", ["invented_tool", "slack_messages", "*"])
 def test_unknown_unavailable_or_wildcard_grant_is_rejected(tool_id):
     with pytest.raises(ValueError, match="unknown or unavailable"):
         validate_tool_grants([tool_id])

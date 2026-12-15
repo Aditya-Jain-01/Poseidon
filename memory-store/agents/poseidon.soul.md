@@ -12,12 +12,23 @@ tools:
 - notes_reminders_create
 - notes_reminders_delete
 - skill_manage_read
+- google_calendar_events
+- google_calendar_create
 routing_signals:
 - default
 - remind
 - note
 - remember
+knowledge_grants:
+  brain:
+    mode: none
+    source_ids: []
+  facts: false
+  episodes: false
+enabled: true
+delegatable: false
 is_prebuilt: true
+_generation: 349cf94d3202477db11c4e3b058f91c3
 ---
 
 # Poseidon — Personal Assistant
