@@ -11,6 +11,12 @@ from app.models import ToolExecutionContext
 BASE_URL = "https://backend.composio.dev/api/v3.1"
 TOOL_SLUG = "GOOGLECALENDAR_EVENTS_LIST"
 CREATE_TOOL_SLUG = "GOOGLECALENDAR_CREATE_EVENT"
+UPDATE_TOOL_SLUG = "GOOGLECALENDAR_PATCH_EVENT"
+DELETE_TOOL_SLUG = "GOOGLECALENDAR_DELETE_EVENT"
+GET_TOOL_SLUG = "GOOGLECALENDAR_EVENTS_GET"
+AVAILABILITY_TOOL_SLUG = "GOOGLECALENDAR_FREE_BUSY_QUERY"
+MANAGEMENT_TOOL_SLUGS = [TOOL_SLUG, CREATE_TOOL_SLUG, UPDATE_TOOL_SLUG,
+                         DELETE_TOOL_SLUG, GET_TOOL_SLUG, AVAILABILITY_TOOL_SLUG]
 
 
 def configured():
@@ -36,7 +42,7 @@ async def _request(method, path, *, payload=None):
             raise RuntimeError("Composio returned an invalid response.")
         return result
     except httpx.TimeoutException:
-        raise RuntimeError("Composio timed out. The operation's outcome is unconfirmed; do not retry a creation without checking the calendar.") from None
+        raise RuntimeError("Composio timed out. The operation's outcome is unconfirmed; do not retry a calendar change without checking the calendar.") from None
     except httpx.HTTPError:
         raise RuntimeError("Cannot reach Composio. Check your internet connection.") from None
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -64,7 +70,7 @@ async def check_connection():
 
 def _timestamp(value):
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", value):
-        raise ValueError("Use RFC3339 date-times with a timezone offset for time_min and time_max.")
+        raise ValueError("Use RFC3339 date-times with an explicit timezone offset.")
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
@@ -148,3 +154,168 @@ async def google_calendar_create(title: str, starts_at: str, ends_at: str, *,
             'event_id': str(event['id'])[:1024], 'title': title,
             'starts_at': starts_at, 'ends_at': ends_at, 'attendees': [],
             'html_link': str(event.get('htmlLink', ''))[:2000]}
+
+
+def _require_operator(execution_context, approved):
+    if not approved:
+        raise PermissionError('Calendar operations require explicit operator approval.')
+    if (execution_context.is_preview or execution_context.actor.owner_id != 'local_owner'
+            or not execution_context.actor.is_operator):
+        raise PermissionError('Only the local operator can use Calendar outside previews.')
+
+
+async def _connected():
+    state = await check_connection()
+    if not state['connected']:
+        raise ValueError(state['message'])
+
+
+async def _execute(slug, arguments):
+    result = await _request('POST', f'/tools/execute/{slug}', payload={
+        'connected_account_id': settings.composio_google_calendar_account_id,
+        'user_id': settings.composio_user_id,
+        'version': settings.composio_google_calendar_version,
+        'arguments': arguments,
+    })
+    if result.get('successful') is not True or result.get('error'):
+        raise RuntimeError('Calendar operation was not confirmed. Check the calendar before retrying a change.')
+    data = result.get('data')
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            data = None
+    if not isinstance(data, dict):
+        raise RuntimeError('Calendar returned an invalid response; the operation is unconfirmed.')
+    return data
+
+
+def _validate_target(event_id, expected_title, expected_starts_at, expected_ends_at):
+    if not isinstance(event_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{5,1024}', event_id):
+        raise ValueError('Use an exact event ID returned by a Google Calendar lookup.')
+    if not isinstance(expected_title, str) or len(expected_title) > 500:
+        raise ValueError('Provide the current event title from the lookup.')
+    start, end = _timestamp(expected_starts_at), _timestamp(expected_ends_at)
+    if end <= start:
+        raise ValueError('Expected event end must follow its start.')
+    return start, end
+
+
+async def _checked_event(event_id, expected_title, start, end):
+    await _connected()
+    data = await _execute(GET_TOOL_SLUG, {'calendar_id': 'primary', 'event_id': event_id})
+    event = data.get('response_data', data)
+    if not isinstance(event, dict) or event.get('id') != event_id:
+        raise RuntimeError('Calendar did not return the requested event.')
+    if (event.get('status') not in {'confirmed', 'tentative'}
+            or event.get('recurrence') or event.get('recurringEventId')
+            or event.get('eventType', 'default') != 'default'
+            or event.get('attendees') or event.get('attendeesOmitted')
+            or event.get('organizer', {}).get('self') is not True
+            or event.get('locked')):
+        raise ValueError('Only your own standalone timed events without guests can be changed here.')
+    try:
+        actual_start = _timestamp(event.get('start', {}).get('dateTime'))
+        actual_end = _timestamp(event.get('end', {}).get('dateTime'))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError('Only timed events can be changed here; all-day events are unsupported.') from None
+    if (str(event.get('summary', '(untitled)'))[:500] != expected_title
+            or actual_start != start or actual_end != end):
+        raise ValueError('Event details changed or do not match the approval. Look it up again and request a new approval.')
+    return event
+
+
+async def google_calendar_update(event_id: str, expected_title: str, expected_starts_at: str,
+                                 expected_ends_at: str, title: str = None, starts_at: str = None,
+                                 ends_at: str = None, *, execution_context: ToolExecutionContext,
+                                 _operator_approved: bool = False):
+    _require_operator(execution_context, _operator_approved)
+    start, end = _validate_target(event_id, expected_title, expected_starts_at, expected_ends_at)
+    if title is None and starts_at is None and ends_at is None:
+        raise ValueError('Provide a new title or both new start and end times.')
+    patch = {'calendar_id': 'primary', 'event_id': event_id, 'send_updates': 'none'}
+    if title is not None:
+        if not isinstance(title, str) or not title.strip() or len(title) > 200:
+            raise ValueError('Event title must contain 1 to 200 characters.')
+        patch['summary'] = title
+    if starts_at is not None or ends_at is not None:
+        new_start, new_end = _timestamp(starts_at), _timestamp(ends_at)
+        if not timedelta(0) < new_end - new_start <= timedelta(days=7):
+            raise ValueError('Event end must follow its start, with duration at most seven days.')
+        patch.update(start_time=starts_at, end_time=ends_at)
+    await _checked_event(event_id, expected_title, start, end)
+    # PATCH preserves fields not selected by this approval. Never retry the write.
+    data = await _execute(UPDATE_TOOL_SLUG, patch)
+    event = data.get('response_data', data)
+    if not isinstance(event, dict) or event.get('id') != event_id:
+        raise RuntimeError('Calendar update was not confirmed. Check the event before retrying.')
+    return {'updated': True, 'calendar': 'primary', 'event_id': event_id,
+            'title': title if title is not None else expected_title,
+            'starts_at': starts_at or expected_starts_at, 'ends_at': ends_at or expected_ends_at}
+
+
+async def google_calendar_delete(event_id: str, expected_title: str, expected_starts_at: str,
+                                 expected_ends_at: str, *, execution_context: ToolExecutionContext,
+                                 _operator_approved: bool = False):
+    _require_operator(execution_context, _operator_approved)
+    start, end = _validate_target(event_id, expected_title, expected_starts_at, expected_ends_at)
+    await _checked_event(event_id, expected_title, start, end)
+    data = await _execute(DELETE_TOOL_SLUG, {'calendar_id': 'primary', 'event_id': event_id,
+                                          'send_updates': 'none'})
+    outcome = data.get('response_data', data)
+    if not isinstance(outcome, dict) or outcome.get('status') != 'success':
+        raise RuntimeError('Calendar deletion was not confirmed. Check the event before retrying.')
+    return {'deleted': True, 'calendar': 'primary', 'event_id': event_id,
+            'title': expected_title, 'starts_at': expected_starts_at, 'ends_at': expected_ends_at}
+
+
+async def google_calendar_availability(time_min: str, time_max: str, duration_minutes: int = 30, *,
+                                       execution_context: ToolExecutionContext, _operator_approved: bool = False):
+    _require_operator(execution_context, _operator_approved)
+    start, end = _timestamp(time_min), _timestamp(time_max)
+    if not timedelta(0) < end - start <= timedelta(days=31):
+        raise ValueError('Choose a window greater than zero and no longer than 31 days.')
+    if type(duration_minutes) is not int or not 1 <= duration_minutes <= 10080:
+        raise ValueError('Duration must be a whole number from 1 to 10080 minutes.')
+    await _connected()
+    data = await _execute(AVAILABILITY_TOOL_SLUG, {'timeMin': time_min, 'timeMax': time_max,
+                         'items': [{'id': 'primary'}], 'timeZone': 'UTC'})
+    try:
+        calendars = data['calendars']
+        # Only one calendar was requested. Google may resolve 'primary' to its ID.
+        if not isinstance(calendars, dict) or len(calendars) != 1:
+            raise ValueError()
+        calendar = next(iter(calendars.values()))
+        if (data.get('groups') or calendar.get('errors')
+                or _timestamp(data['timeMin']) != start or _timestamp(data['timeMax']) != end
+                or not isinstance(calendar['busy'], list)):
+            raise ValueError()
+        busy = []
+        for item in calendar['busy']:
+            left, right = _timestamp(item['start']), _timestamp(item['end'])
+            if right <= left:
+                raise ValueError()
+            left, right = max(left, start), min(right, end)
+            if left < right:
+                busy.append((left, right))
+    except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
+        raise RuntimeError('Availability could not be confirmed; missing or invalid free/busy data.') from None
+    merged = []
+    for left, right in sorted(busy):
+        if merged and left <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], right))
+        else:
+            merged.append((left, right))
+    free = []
+    cursor = start
+    for left, right in merged + [(end, end)]:
+        if left - cursor >= timedelta(minutes=duration_minutes):
+            free.append((cursor, left))
+        cursor = max(cursor, right)
+    def intervals(values):
+        return [{'start': left.astimezone(start.tzinfo).isoformat(),
+                 'end': right.astimezone(start.tzinfo).isoformat()} for left, right in values[:100]]
+    return {'calendar': 'primary', 'time_min': time_min, 'time_max': time_max,
+            'duration_minutes': duration_minutes, 'busy': intervals(merged), 'free_slots': intervals(free),
+            'truncated': len(merged) > 100 or len(free) > 100,
+            'scope': 'Primary calendar only; free slots are intervals, not reservations or working-hour guarantees.'}

@@ -11,7 +11,8 @@ from app.agents.profiles import soul_store
 from app.models import RESERVED_ARGUMENTS
 from app.security.sandbox import ExecutionGuard
 from app.tools.builtins import calendar, crm, knowledge, notes_reminders, skill_manage
-from app.tools.composio_calendar import google_calendar_events, google_calendar_create
+from app.tools.composio_calendar import (google_calendar_events, google_calendar_create,
+    google_calendar_update, google_calendar_delete, google_calendar_availability)
 
 
 def _schema(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -100,10 +101,48 @@ BASE_TOOL_REGISTRY['google_calendar_create'] = {
 }
 
 
+_EVENT_TARGET = {
+    'event_id': {'type': 'string', 'description': 'Exact ID from google_calendar_events; never guess.'},
+    'expected_title': {'type': 'string', 'description': 'Current title from the event lookup.'},
+    'expected_starts_at': {'type': 'string', 'description': 'Current start dateTime from the lookup, with timezone.'},
+    'expected_ends_at': {'type': 'string', 'description': 'Current end dateTime from the lookup, with timezone.'},
+}
+for handler, description, properties, required, side_effects in (
+    (google_calendar_update,
+     'Update the title or times of one Google Calendar event after approval. First look up its exact ID, '
+     'current title and times. Supply both new times to reschedule. Only your own standalone timed '
+     'events without guests; no recurring or all-day events. Never retry an uncertain change.',
+     {**_EVENT_TARGET, 'title': {'type': 'string', 'description': 'Optional new title.'},
+      'starts_at': {'type': 'string', 'description': 'New RFC3339 start with timezone; requires ends_at.'},
+      'ends_at': {'type': 'string', 'description': 'New RFC3339 end with timezone; requires starts_at.'}},
+     list(_EVENT_TARGET), True),
+    (google_calendar_delete,
+     'Delete one Google Calendar event after approval. First look up its exact ID, current title and times. '
+     'Only your own standalone timed events without guests; no recurring or all-day events. '
+     'Never retry an uncertain deletion.', _EVENT_TARGET, list(_EVENT_TARGET), True),
+    (google_calendar_availability,
+     'Check primary Google Calendar free/busy and find free intervals after approval. '
+     'Use timezone-qualified time_min/time_max, window up to 31 days. duration_minutes defaults to 30. '
+     'Other calendars are not checked; free intervals are not reservations. Use the requested working-hour window.',
+     {'time_min': {'type': 'string'}, 'time_max': {'type': 'string'},
+      'duration_minutes': {'type': 'integer', 'minimum': 1, 'maximum': 10080}},
+     ['time_min', 'time_max'], False),
+):
+    BASE_TOOL_REGISTRY[handler.__name__] = {
+        'name': handler.__name__, 'description': description, 'tier': 'approval_required',
+        'base_tier': 'approval_required', 'has_side_effects': side_effects,
+        'timeout_seconds': 55, 'trusted_provenance': 'external', 'allowed_agents': ['*'],
+        'handler': handler, 'schema': _schema(handler.__name__, description, properties, required),
+    }
+
+
 def is_reviewed_calendar_bridge(tool):
     """Allow only this reviewed fixed HTTP handler, never arbitrary plugins."""
     expected = {'google_calendar_events': (google_calendar_events, False),
-                'google_calendar_create': (google_calendar_create, True)}.get((tool or {}).get('name'))
+                'google_calendar_create': (google_calendar_create, True),
+                'google_calendar_update': (google_calendar_update, True),
+                'google_calendar_delete': (google_calendar_delete, True),
+                'google_calendar_availability': (google_calendar_availability, False)}.get((tool or {}).get('name'))
     return bool(tool and expected and tool.get('handler') is expected[0]
                 and tool.get('trusted_provenance') == 'external'
                 and tool.get('base_tier') == 'approval_required'
@@ -124,6 +163,9 @@ _TOOL_LABELS = {
     "calendar_create": "Create local event",
     "google_calendar_events": "Read Google Calendar",
     "google_calendar_create": "Create Google Calendar event",
+    "google_calendar_update": "Update Google Calendar event",
+    "google_calendar_delete": "Delete Google Calendar event",
+    "google_calendar_availability": "Check Google Calendar availability",
     "skill_manage_read": "List skills",
     "skill_manage_write": "Create skill",
 }

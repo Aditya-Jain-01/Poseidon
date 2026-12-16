@@ -20,6 +20,19 @@ Work in this exact order. Start the next ticket only after the previous ticket's
 
 P06–P12b are implemented in the handoff checkout. Start from [P13](remaining/tickets/p13.md) after confirming that your checkout contains the post-P06 source and evaluation files. The P04 Atlas smoke and P11 browser-to-provider demo are open. Use the [ledger](state.md) for the latest evidence and blocker status.
 
+## Calendar integrations requested after the original plan
+
+The operator authorized these additions independently of the open P13 evaluation.
+All three are complete; their test evidence and limitations are in each ticket.
+
+| Ticket | Scope | Prerequisite |
+| --- | --- | --- |
+| [P14 · Calendar reading](remaining/tickets/p14.md) | Composio connection and approved event lookup | Operator Google authorization |
+| [P15 · Calendar creation](remaining/tickets/p15.md) | Exact-argument approval before timed event creation | P14 |
+| [P16 · Calendar management](remaining/tickets/p16.md) | Availability, approved updates and deletion | P14/P15 |
+
+## Implementation workflow
+
 For an implementation session, use the ticket's public test seam for a red and green cycle. Apply Ask Matt's `/implement` when available. Review the final diff against the repository standards and the ticket. Record the actual test output, files or commit, and remaining limitations in `state.md` before starting the following ticket.
 
 Give the implementing agent this prompt: “Read `docs/state.md`, `docs/instructions.md`, and the next ticket only. Open the ticket's required references. Follow its numbered edits in order and run the listed acceptance checks. Record the result in `docs/state.md` and stop after this ticket.” Each ticket identifies the files or symbols to start from and the assertions that gate the handoff.

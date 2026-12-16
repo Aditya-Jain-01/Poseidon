@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'backend'))
 load_dotenv(ROOT / '.env')
 
 from app.config import settings
-from app.tools.composio_calendar import _request, check_connection, TOOL_SLUG, CREATE_TOOL_SLUG
+from app.tools.composio_calendar import _request, check_connection, TOOL_SLUG, CREATE_TOOL_SLUG, MANAGEMENT_TOOL_SLUGS
 
 
 def save(values):
@@ -31,8 +31,8 @@ def save(values):
     path.write_text(text, encoding='utf-8')
 
 
-async def main(connect, standard_scopes=False, enable_create=False):
-    if enable_create:
+async def main(connect, standard_scopes=False, enable_create=False, enable_management=False):
+    if enable_create or enable_management:
         state = await check_connection()
         if not state['connected']:
             raise ValueError(state['message'])
@@ -40,12 +40,14 @@ async def main(connect, standard_scopes=False, enable_create=False):
         config_id = account['auth_config']['id']
         if not re.fullmatch(r'[A-Za-z0-9_-]+', config_id):
             raise ValueError('Invalid auth config ID')
+        allowed = MANAGEMENT_TOOL_SLUGS if enable_management else [TOOL_SLUG, CREATE_TOOL_SLUG]
         await _request('PATCH', '/auth_configs/' + config_id, payload={
-            'type': 'default', 'restrict_to_following_tools': [TOOL_SLUG, CREATE_TOOL_SLUG]})
+            'type': 'default', 'restrict_to_following_tools': allowed})
         config = await _request('GET', '/auth_configs/' + config_id)
-        if set(config.get('restrict_to_following_tools', [])) != {TOOL_SLUG, CREATE_TOOL_SLUG}:
+        if set(config.get('restrict_to_following_tools', [])) != set(allowed):
             raise RuntimeError('Composio tool permissions were not confirmed.')
-        print('Composio now allows event listing and creation. Poseidon requires approval for both.')
+        print('Composio Calendar permissions verified: ' + ', '.join(allowed))
+        print('Poseidon requires approval for every Calendar tool call.')
         return
     if not connect:
         print(await check_connection())
@@ -78,16 +80,18 @@ async def main(connect, standard_scopes=False, enable_create=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--connect', action='store_true')
-    parser.add_argument('--status', action='store_true')
-    parser.add_argument('--enable-create', action='store_true', help='Allow event creation on the existing connected account.')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--connect', action='store_true')
+    action.add_argument('--status', action='store_true')
+    action.add_argument('--enable-create', action='store_true', help='Restrict the existing connection to listing and creation.')
+    action.add_argument('--enable-management', action='store_true', help='Enable listing, creation, update, deletion, event verification, and availability.')
     parser.add_argument('--standard-scopes', action='store_true',
                         help='Use standard Composio Google permissions; creation requires a separate --enable-create step.')
     args = parser.parse_args()
     if args.standard_scopes and not args.connect:
         parser.error('--standard-scopes requires --connect')
     try:
-        asyncio.run(main(args.connect, args.standard_scopes, args.enable_create))
+        asyncio.run(main(args.connect, args.standard_scopes, args.enable_create, args.enable_management))
     except Exception as exc:
         # Adapter exceptions contain fixed, safe diagnostics; no HTTP response dumps.
         from app.security.secrets import redact

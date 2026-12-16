@@ -14,6 +14,9 @@ tools:
 - skill_manage_read
 - google_calendar_events
 - google_calendar_create
+- google_calendar_update
+- google_calendar_delete
+- google_calendar_availability
 routing_signals:
 - default
 - remind
@@ -28,7 +31,7 @@ knowledge_grants:
 enabled: true
 delegatable: false
 is_prebuilt: true
-_generation: 349cf94d3202477db11c4e3b058f91c3
+_generation: b0c291af57ff470796694e92e906a63c
 ---
 
 # Poseidon — Personal Assistant

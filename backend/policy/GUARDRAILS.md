@@ -29,6 +29,9 @@
 - `calendar_create`
 - `google_calendar_events` — approved lookup of the connected primary Google Calendar
 - `google_calendar_create` — approved timed event creation, without attendees, invitations, or Meet links
+- `google_calendar_update` — approved title/time changes after rechecking the target event
+- `google_calendar_delete` — approved deletion after rechecking the target event
+- `google_calendar_availability` — approved primary-calendar free/busy lookup
 - `notes_reminders_delete`
 - `skill_manage_write`
 - Any tool not explicitly listed above, including anything added later
@@ -37,8 +40,8 @@
 introduced, they require approval by default; unreviewed MCP handlers remain
 disabled until an isolation design is implemented.
 
-The two Google Calendar tools use a reviewed, fixed Composio HTTP bridge bound
-to the configured local operator account. Both require approval on every call;
+The Google Calendar tools use a reviewed, fixed Composio HTTP bridge bound
+to the configured local operator account. All require approval on every call;
 this does not enable arbitrary external handlers.
 
 **No auto-trust promotion.** The system must never move a tool from "approval required" to "auto-run" based on a pattern of past approvals, a config heuristic, or model judgment. The only way a tool's tier changes is a human editing this document and the corresponding config, on purpose.
@@ -98,6 +101,7 @@ Every approval decision — granted, denied, or expired/timed-out — is written
 
 | Date | Change | Approved By |
 |---|---|---|
+| 2026-12-16 | Added requested Calendar update, delete, and availability tools, all requiring approval. Updates/deletion recheck ID/title/times and support only the operator's standalone timed events without guests. | Operator (Calendar extension request) |
 | 2026-12-15 | Added the explicitly requested Composio Google Calendar lookup and creation bridge. Both tools require approval every time; creation excludes attendees, invitations, and Meet links. Other external handlers remain disabled. | Operator (integration and approved creation requests) |
 | 2026-08-23 | Initial policy created from operator's pre-build addendum | Operator (pre-build Q&A) |
 | 2026-09-07 | `notes_reminders_create` promoted from `approval_required` to `guarded_auto`. Clean, benign text auto-runs with no human approval. Content matching credential references, external URLs, or injection patterns triggers step-up approval via the existing ApprovalCard gate. Blatant adversarial payloads (jailbreaks, shell commands, prompt delimiters) are hard-rejected with no approval offered. `notes_reminders_delete` remains strictly `approval_required`. Change is scoped exclusively to this one tool. NoteGuard validator and `SuspiciousNoteError` sentinel implemented in `backend/app/security/note_guard.py`. | Operator |

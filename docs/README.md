@@ -14,6 +14,7 @@
 | Work | Open |
 | --- | --- |
 | Resume release verification | [P13 ticket](remaining/tickets/p13.md) and [evaluation commands](../backend/evals/README.md) |
+| Set up or test Google Calendar | [Setup and usage](../README.md#google-calendar-through-composio), [P16 implementation and test evidence](remaining/tickets/p16.md) |
 | Find a milestone or acceptance check | [Implementation plan](implementation-plan.md) and [delivery spec](remaining/spec.md) |
 | Understand the runtime | [Architecture guide](architecture-guide.md) and [LangGraph and agent review](langgraph-agent-review.md) |
 | Review engineering risks or pick an approved hardening ticket | [Engineering audit](engineering-audit.md), [backend hardening plan](backend-hardening-plan.md), [improvement roadmap](improvement-roadmap.md) and [decision review](adr/backend-audit.md) |

@@ -120,7 +120,7 @@ In the Agents editor, grant Poseidon **Read Google Calendar**. Ask, for example:
 midnight the next day.” Approve the displayed lookup in chat. The model must use
 timezone-qualified timestamps; the connector reads only the configured primary
 calendar, at most 20 events in a window up to 31 days. A truncated result says so;
-narrow the window for more detail. Deletion and automatic sync are not implemented.
+narrow the window for more detail. Automatic sync is not implemented.
 Previews cannot contact Google Calendar.
 
 To enable creation on an account with Google Calendar write permission, run
@@ -132,6 +132,38 @@ single timed events on the primary calendar, up to seven days long, without
 attendees, invitations or Meet links. Declining approval makes no remote call.
 The runtime does not automatically repeat a timed-out or unconfirmed creation;
 check the calendar before submitting another request to avoid duplicates.
+
+For updates, deletion, and availability, run:
+
+```powershell
+.\.venv\Scripts\python.exe backend/scripts/composio_calendar_setup.py --enable-management
+```
+
+This enables only the six reviewed Composio actions needed for listing, creation,
+event verification, updates, deletion, and free/busy. It requires an existing
+connection with standard Calendar permissions. Grant Poseidon **Update Google
+Calendar event**, **Delete Google Calendar event**, and **Check Google Calendar
+availability** in the Agents editor, then restart after code updates.
+
+- **Availability:** ask “Find 30-minute free slots tomorrow between 9 AM and
+  5 PM IST.” Approve the lookup. Results use Google's free/busy data, check only
+  your primary calendar, and return free intervals within your requested window.
+  Other calendars and working hours outside that window are not considered.
+- **Update:** first look up the event, then ask to rename or reschedule it.
+  The approval includes the exact event ID, current title/times, and requested
+  changes. Rescheduling requires both new start and end times.
+- **Delete:** first look up the event, then approve deletion of that exact event.
+  Both update and delete re-fetch and compare the current title/times before
+  writing; changed details require a new lookup and approval.
+
+Updates and deletion currently support only your own standalone timed events
+without guests. Recurring, all-day, special event types, and invited events are
+rejected. Updates preserve fields outside title and time, and request no guest
+notifications. Changes are not automatically retried after an uncertain result.
+The pre-write lookup detects stale title/time details but is not an atomic
+version lock; avoid concurrent edits in Google Calendar while approving a change.
+Availability is a snapshot, not a reservation, and returns at most 100 busy/free
+intervals with an explicit truncation flag.
 
 Qwen can keep running locally through Ollama. Calendar tool arguments and results
 travel through Composio over the internet; results are passed back to the configured

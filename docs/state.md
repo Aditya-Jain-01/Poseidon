@@ -4,9 +4,10 @@
 
 ## Current handoff
 
-- **Source snapshot (2026-12-10):** `main` at `fbc9b91`, also present on the local `origin/main` ref. P07–P12b and P13 tooling are in the working tree, including untracked source files, synthetic evaluation cases and the Planner profile. Obtain that source before continuing on another machine. [Handoff checklist](README.md)
-- **Resume here:** [P13 release evaluation](remaining/tickets/p13.md). Review the 20 candidate cases and record reviewers before local capture. The last Ollama check was unavailable. Verify local model availability on the receiving machine.
-- **Live verification:** Complete the P04 Atlas smoke and P11 browser-to-provider demo alongside P13. The last full recorded checkpoint passed 254 backend tests, 33 frontend tests and the frontend build. The subsequent LangGraph review passed 56 focused backend tests and reproduced the two-call terminal-state issue with an isolated probe. [Runtime review](langgraph-agent-review.md)
+- **Source snapshot (2026-12-16):** `main` at `1d83272` includes the earlier Composio Calendar reading/creation work. P16 updates, deletion, availability, tests, and documentation are in the working tree awaiting the operator's commit and push. [Handoff checklist](README.md)
+- **Calendar handoff:** [P16](remaining/tickets/p16.md) is complete. Local Ollama `qwen3:4b` passed the live availability and approved create/update/delete test; the disposable event was removed. Setup and usage are in the root [README](../README.md#google-calendar-through-composio). Secrets, local provider settings, and live artifacts remain ignored.
+- **Resume broader evaluation:** [P13 release evaluation](remaining/tickets/p13.md). Review the 20 candidate cases and record reviewers before local capture. Local Qwen was reachable on December 16; its Calendar smoke does not close the broader evaluation gates. Verify model availability on another machine.
+- **Verification:** Latest backend suite: 338 passed (December 16). Latest frontend checks: 33 tests, lint, and build passed (December 15); P16 changed no frontend code. P04 Atlas smoke and P11 browser-to-provider demo remain open alongside P13. The earlier LangGraph review reproduced the two-call terminal-state issue with an isolated probe. [Runtime review](langgraph-agent-review.md)
 - **Backend hardening:** Proposed and awaiting ticket approval. The first recommendation from the focused review is to close stopped tool batches consistently. Preserve the four-layer memory design. [Hardening plan](backend-hardening-plan.md)
 - **Frontend reference:** The previous Give Task frontend was removed in `a2474ef`. The assignment API remains available. The approved written wireframes cover current UI work while final screen designs are deferred.
 
@@ -30,13 +31,20 @@
 | P11 Manual Agent Builder | Implemented, live demo pending | Agents and Settings share the editor. Frontend tests and build passed. |
 | P12a Draft generation | Done | 12 focused backend tests with scripted model responses. |
 | P12b Chat draft handoff | Done | Frontend tests cover retry, focus, cancel, and explicit save. |
-| P13 Release evaluation | Live gate open | Start with human review of the 20 cases. The last check could not reach Ollama at 127.0.0.1:11434. |
+| P13 Release evaluation | Live gate open | Start with human review of the 20 cases. December 16 Calendar tests reached local Qwen; broader evaluations remain pending. |
+| P14 · Composio Calendar reading | Done | Approved lookup tested with local Qwen; see session log. |
+| P15 · Approved Calendar creation | Done | Created and verified a test event with local Qwen, then removed it at the operator's request. |
+| P16 · Calendar management and availability | Done | 338 backend tests passed; local Qwen availability and approved create/update/delete verified with independent readback and cleanup. |
 
 Status describes the inspected working tree. Use the source snapshot above to establish what can be recovered from Git.
 
 Related work: `3e2b9c8` isolated Brain assignment context and saved reviewer startup failures. The earlier full backend run passed 221 tests. `27999b6` restored the Create Agent button and passed its focused frontend test.
 
 ## Session log
+
+- 2026-12-16 · P16 complete. Added approval-required primary-calendar availability, title/time updates, and deletion; stale-target and unsupported-event checks; narrow Composio management setup; grants and docs. Focused tests: 100 passed. Full `.venv/Scripts/python.exe -m pytest backend/tests -q -p no:cacheprovider --tb=short`: 338 passed. Configured credential scan clean; `git diff --check` passed. Live `qwen3:4b` selected each requested tool and produced correct results. The operator approved a disposable December 17 test: create 10:00–10:15 IST, rename/reschedule to 10:30–10:45, then delete. Exact arguments were checked before each runtime approval. Independent reads verified creation, updated title/times, busy interval, deletion, and free interval after cleanup. Test event removed. Primary calendar only; own standalone timed events without guests; pre-write recheck is not an atomic version lock. No frontend code changed; localhost:5173 returned HTTP 200. Services running; no commit/push. P13 broader live evaluations remain open.
+
+- 2026-12-16 · P16 in progress: operator requested Calendar updates, deletion, and availability. Extending the existing approval-bound Composio bridge; see `remaining/tickets/p16.md`. Verified pinned Composio schemas for patch, delete, event get, and free/busy. Live writes await a concrete test-event approval.
 
 - 2026-12-15 · Push readiness for P14/P15: excluded local provider configuration, custom profiles, temporary live-test artifacts, environment variants, and migration backups from Git. Added the two approved Google Calendar tools to `backend/policy/GUARDRAILS.md`, resolving the full-suite documentation consistency failure. Final `.venv/Scripts/python.exe -m pytest backend/tests -q -p no:cacheprovider --tb=short`: **283 passed**. `npm --prefix frontend run lint`, `npm --prefix frontend test` (**33 passed**), and `npm --prefix frontend run build` passed. `git diff --check` passed; configured-credential scan of 349 Git candidate files found no matches. Existing broader P13 live evaluation gates remain open. Changes are ready for the user's commit and push; neither was performed.
 
